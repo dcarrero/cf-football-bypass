@@ -4,7 +4,7 @@ Tags: cloudflare, dns, football, bypass, ip-blocking
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.0.3
+Stable tag: 2.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Text Domain: es-football-bypass-for-cloudflare
@@ -117,7 +117,7 @@ The plugin periodically queries the endpoint https://hayahora.futbol/estado/data
 
 = Cloudflare API =
 The plugin uses the official Cloudflare API (https://api.cloudflare.com/client/v4/) to read DNS records and toggle the proxy status (Proxied/DNS Only) for selected records. It requires API credentials that you provide in the plugin settings. Credentials are stored in the WordPress database and sent via HTTPS headers to Cloudflare.
-- Data sent: API credentials (in headers), DNS record modifications (record ID, type, name, content, proxied status).
+- Data sent: API credentials (in headers), DNS record modifications (record ID, proxied status and automatic TTL).
 - URL: https://api.cloudflare.com/
 - Terms of Service: https://www.cloudflare.com/terms/
 - Privacy Policy: https://www.cloudflare.com/privacypolicy/
@@ -141,6 +141,9 @@ In case of an error querying hayahora.futbol, the plugin assumes there is NO foo
 
 = Can I use this with any DNS provider? =
 No, this plugin is specifically designed to work with Cloudflare. Your DNS must be managed by Cloudflare.
+
+= What if Cloudflare does not apply the change? =
+After asking for a change, the plugin reads the records again to confirm it. If a record is not in the requested state it tries a second time, and if that fails too it shows a notice in the dashboard, records it in the log and, with email notifications enabled, sends you one alert. It keeps trying on every check. If a record was deleted and created again in Cloudflare, the plugin finds it by name and type when there is only one possible match.
 
 = Does it affect my website's SEO? =
 It should not negatively affect SEO. The plugin only temporarily changes whether your site goes through the Cloudflare proxy or not. Content and URLs remain the same.
@@ -194,7 +197,7 @@ WordPress derives the HTTP method from each ability's annotations, so REST clien
 * `set-proxy` is annotated `destructive`, so it is served over **DELETE**. Pass its input as query parameters (`?input[mode]=off`): a JSON body is not read on DELETE requests.
 
 = es-football-bypass/get-status =
-Read-only. Returns whether La Liga IP blocks are active right now, whether this site resolves to a blocked IP, whether the bypass is engaged, the resolved IPs, how many records are managed, and the last check and feed timestamps.
+Read-only. Returns whether La Liga IP blocks are active right now, whether this site resolves to a blocked IP, whether the bypass is engaged, the resolved IPs, how many records are managed, whether Cloudflare confirmed the last requested state (`proxy_confirmed`), and the last check and feed timestamps.
 
 = es-football-bypass/list-dns-records =
 Read-only. Returns the cached DNS records with their proxy state and whether the plugin manages each one. Optional input: `type` (`A`, `AAAA` or `CNAME`) and `managed_only`.
@@ -213,7 +216,7 @@ Forcing the proxy with `set-proxy` or the manual buttons is a one-off action: it
 == Logs and Auditing ==
 
 = Where can I see the action history? =
-In the ES Football Bypass for Cloudflare > Logs menu. It shows the latest automatic executions (internal or external cron) and manual actions with date, detail, and user.
+In the ES Football Bypass for Cloudflare > Logs menu. It shows the latest automatic executions (internal or external cron) and manual actions with date, detail, and user. By default it lists only proxy changes and failures, with the requested and the confirmed state of each record; "All events" shows every check. The menu is available in Advanced mode.
 
 = Can I disable logging? =
 Yes. In ES Football Bypass > Configuración (the plugin's Settings page) you can disable logging or adjust retention days (minimum 1). Logs are stored in the uploads directory under `es-football-bypass-for-cloudflare/logs/` protected with .htaccess.
@@ -228,6 +231,19 @@ You can check if it's scheduled in Tools > Site Health > Info > Scheduled Events
 3. "Is there football now?" page: a quick yes or no answer on whether La Liga IP blocks are active, with the time of the last feed update and the affected ISPs.
 
 == Changelog ==
+
+= 2.1.0 =
+* FIX: The bypass is marked as active, and its email sent, only when Cloudflare confirms the change. Before, a rejected change or a record that no longer existed was reported as a success
+* FIX: The history shows the state confirmed by Cloudflare after the change, not the previous one
+* FIX: A failed or incomplete read of the Cloudflare records no longer replaces the saved list
+* FIX: A selected record that is missing in Cloudflare is no longer dropped from the selection without notice; it is shown as not found
+* FIX: Dates of the block feed and the next scheduled check are shown in the site time zone instead of UTC
+* NEW: Records deleted and created again in Cloudflare are recovered automatically by name and type when there is a single possible match
+* NEW: Changes are verified in Cloudflare with a second attempt, and a persistent failure triggers one email alert and a dashboard notice
+* NEW: The Logs page opens with a view of proxy changes and failures for the whole retention period
+* NEW: The `get-status` and `run-check` abilities return `proxy_confirmed`
+* CHANGE: Proxy changes are sent with PATCH and only the proxy fields, so the rest of the DNS record is left alone
+* CHANGE: With no DNS records selected, the plugin no longer marks the bypass as active nor sends emails
 
 = 2.0.3 =
 * FIX: The External cron setting said that leaving the token empty disables the endpoint, but an empty field generates a new token. The text now explains that the endpoint is always available and only answers requests carrying the token
@@ -403,6 +419,9 @@ You can check if it's scheduled in Tools > Site Health > Info > Scheduled Events
 * Integrated cron system
 
 == Upgrade Notice ==
+
+= 2.1.0 =
+Fixes false "proxy disabled" confirmations: changes are now verified in Cloudflare, retried and alerted if they fail. After updating, check on the Operation page that no selected record is shown as not found.
 
 = 2.0.3 =
 Clarifies how the external cron endpoint works and updates the logs folder protection for Apache 2.4. No configuration changes are needed.

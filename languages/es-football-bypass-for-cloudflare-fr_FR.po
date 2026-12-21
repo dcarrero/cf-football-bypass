@@ -3,7 +3,7 @@
 # This file is distributed under the GPL v2 or later.
 msgid ""
 msgstr ""
-"Project-Id-Version: ES Football Bypass for Cloudflare 2.0.3\n"
+"Project-Id-Version: ES Football Bypass for Cloudflare 2.1.0\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/es-football-bypass-for-cloudflare\n"
 "POT-Creation-Date: 2026-04-18T08:31:42+00:00\n"
 "PO-Revision-Date: 2026-04-18 08:45+0000\n"
@@ -230,10 +230,6 @@ msgstr "Message"
 #: es-football-bypass.php:1469
 msgid "Context"
 msgstr "Contexte"
-
-#: es-football-bypass.php:1483
-msgid "Showing the 250 most recent events."
-msgstr "Affichage des 250 événements les plus récents."
 
 #: es-football-bypass.php:1498
 msgid ""
@@ -786,3 +782,53 @@ msgstr "Le jeton de cron externe n'a pas été modifié : il doit comporter au m
 #, php-format
 msgid "ES Football Bypass for Cloudflare: another copy of this plugin is already active in %s, so this copy is not running. Deactivate the other copy and this one will take over. If you delete the other copy from the Plugins screen, your plugin settings may be deleted too."
 msgstr "ES Football Bypass for Cloudflare : une autre copie de cette extension est déjà active dans %s, cette copie n’est donc pas exécutée. Désactivez l’autre copie et celle-ci prendra le relais. Si vous supprimez l’autre copie depuis l’écran des extensions, les réglages de l’extension peuvent aussi être supprimés."
+
+#. translators: %s is the requested proxy state, ON or OFF.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "Cloudflare has not confirmed the requested proxy state (%s) on these DNS records:"
+msgstr "Cloudflare n'a pas confirmé l'état de proxy demandé (%s) pour ces enregistrements DNS :"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "The plugin tries again on every check. If a record was deleted or created again in Cloudflare, reload the records on the Operation page, select it and save the selection."
+msgstr "Le plugin réessaie à chaque vérification. Si un enregistrement a été supprimé ou recréé dans Cloudflare, rechargez les enregistrements sur la page Opération, cochez-le et enregistrez la sélection."
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Go to Operation"
+msgstr "Aller à Opération"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Changes and failures"
+msgstr "Changements et incidents"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "All events"
+msgstr "Tous les événements"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "No proxy changes or failures recorded in the retention period."
+msgstr "Aucun changement de proxy ni incident pendant la période de conservation."
+
+#. translators: %d is the maximum number of events shown.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "Showing up to %d events, most recent first."
+msgstr "Affichage de %d événements au maximum, les plus récents en premier."
+
+#. translators: %s is the site name.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "[%s] Cloudflare proxy change NOT confirmed"
+msgstr "[%s] Changement de proxy Cloudflare NON confirmé"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Confirmed records:"
+msgstr "Enregistrements confirmés :"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "You also get one alert when Cloudflare does not confirm a change after a second attempt. The usual email is sent only once every record is confirmed."
+msgstr "Vous recevez aussi une alerte lorsque Cloudflare ne confirme pas un changement après une deuxième tentative. L'email habituel n'est envoyé qu'une fois tous les enregistrements confirmés."
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Cloudflare confirmed the state requested by the last automatic check on every managed record."
+msgstr "Cloudflare a confirmé sur tous les enregistrements gérés l'état demandé par la dernière vérification automatique."

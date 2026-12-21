@@ -2,7 +2,7 @@
 # This file is distributed under the GPL v2 or later.
 msgid ""
 msgstr ""
-"Project-Id-Version: ES Football Bypass for Cloudflare 2.0.3\n"
+"Project-Id-Version: ES Football Bypass for Cloudflare 2.1.0\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/es-football-bypass-for-cloudflare\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -213,10 +213,6 @@ msgstr ""
 
 #: es-football-bypass.php:1469
 msgid "Context"
-msgstr ""
-
-#: es-football-bypass.php:1483
-msgid "Showing the 250 most recent events."
 msgstr ""
 
 #: es-football-bypass.php:1498
@@ -583,4 +579,54 @@ msgstr ""
 #: es-football-bypass.php:42
 #, php-format
 msgid "ES Football Bypass for Cloudflare: another copy of this plugin is already active in %s, so this copy is not running. Deactivate the other copy and this one will take over. If you delete the other copy from the Plugins screen, your plugin settings may be deleted too."
+msgstr ""
+
+#. translators: %s is the requested proxy state, ON or OFF.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "Cloudflare has not confirmed the requested proxy state (%s) on these DNS records:"
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "The plugin tries again on every check. If a record was deleted or created again in Cloudflare, reload the records on the Operation page, select it and save the selection."
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Go to Operation"
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Changes and failures"
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "All events"
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "No proxy changes or failures recorded in the retention period."
+msgstr ""
+
+#. translators: %d is the maximum number of events shown.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "Showing up to %d events, most recent first."
+msgstr ""
+
+#. translators: %s is the site name.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "[%s] Cloudflare proxy change NOT confirmed"
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Confirmed records:"
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "You also get one alert when Cloudflare does not confirm a change after a second attempt. The usual email is sent only once every record is confirmed."
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Cloudflare confirmed the state requested by the last automatic check on every managed record."
 msgstr ""

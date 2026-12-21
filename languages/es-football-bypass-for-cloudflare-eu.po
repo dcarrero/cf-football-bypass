@@ -3,7 +3,7 @@
 # This file is distributed under the GPL v2 or later.
 msgid ""
 msgstr ""
-"Project-Id-Version: ES Football Bypass for Cloudflare 2.0.3\n"
+"Project-Id-Version: ES Football Bypass for Cloudflare 2.1.0\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/es-football-bypass-for-cloudflare\n"
 "POT-Creation-Date: 2026-04-18T08:31:42+00:00\n"
 "PO-Revision-Date: 2026-04-18 08:45+0000\n"
@@ -229,10 +229,6 @@ msgstr "Mezua"
 #: es-football-bypass.php:1469
 msgid "Context"
 msgstr "Testuingurua"
-
-#: es-football-bypass.php:1483
-msgid "Showing the 250 most recent events."
-msgstr "Azken 250 gertaerak erakusten dira."
 
 #: es-football-bypass.php:1498
 msgid ""
@@ -780,3 +776,53 @@ msgstr "Kanpoko cron tokena ez da aldatu: gutxienez %d karaktere izan behar ditu
 #, php-format
 msgid "ES Football Bypass for Cloudflare: another copy of this plugin is already active in %s, so this copy is not running. Deactivate the other copy and this one will take over. If you delete the other copy from the Plugins screen, your plugin settings may be deleted too."
 msgstr "ES Football Bypass for Cloudflare: plugin honen beste kopia bat aktibo dago %s karpetan, beraz, kopia hau ez da exekutatzen ari. Desaktibatu beste kopia, eta honek hartuko du lekukoa. Beste kopia Pluginak pantailatik ezabatzen baduzu, pluginaren ezarpenak ere ezaba daitezke."
+
+#. translators: %s is the requested proxy state, ON or OFF.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "Cloudflare has not confirmed the requested proxy state (%s) on these DNS records:"
+msgstr "Cloudflarek ez du berretsi eskatutako proxy-egoera (%s) DNS erregistro hauetan:"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "The plugin tries again on every check. If a record was deleted or created again in Cloudflare, reload the records on the Operation page, select it and save the selection."
+msgstr "Pluginak egiaztapen bakoitzean berriro saiatzen da. Erregistro bat Cloudflaren ezabatu edo berriro sortu bada, kargatu berriro erregistroak Eragiketa orrian, hautatu eta gorde hautapena."
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Go to Operation"
+msgstr "Joan Eragiketara"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Changes and failures"
+msgstr "Aldaketak eta gorabeherak"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "All events"
+msgstr "Gertaera guztiak"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "No proxy changes or failures recorded in the retention period."
+msgstr "Ez dago proxy-aldaketarik ez gorabeherarik atxikipen-aldian."
+
+#. translators: %d is the maximum number of events shown.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "Showing up to %d events, most recent first."
+msgstr "Gehienez %d gertaera erakusten dira, berrienak lehenik."
+
+#. translators: %s is the site name.
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "[%s] Cloudflare proxy change NOT confirmed"
+msgstr "[%s] Cloudflareko proxy-aldaketa EZ da berretsi"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Confirmed records:"
+msgstr "Berretsitako erregistroak:"
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "You also get one alert when Cloudflare does not confirm a change after a second attempt. The usual email is sent only once every record is confirmed."
+msgstr "Alerta bat ere jasoko duzu Cloudflarek bigarren saiakeraren ondoren aldaketa bat berresten ez duenean. Ohiko emaila erregistro guztiak berretsita daudenean bakarrik bidaltzen da."
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Cloudflare confirmed the state requested by the last automatic check on every managed record."
+msgstr "Cloudflarek kudeatutako erregistro guztietan berretsi zuen azken egiaztapen automatikoak eskatutako egoera."
