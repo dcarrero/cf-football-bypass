@@ -2,7 +2,7 @@
 # This file is distributed under the GPL v2 or later.
 msgid ""
 msgstr ""
-"Project-Id-Version: ES Football Bypass for Cloudflare 2.1.0\n"
+"Project-Id-Version: ES Football Bypass for Cloudflare 2.1.1\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/es-football-bypass-for-cloudflare\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -629,4 +629,18 @@ msgstr ""
 
 #: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
 msgid "Cloudflare confirmed the state requested by the last automatic check on every managed record."
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "The alert is repeated every 6 hours while the failure lasts."
+msgstr ""
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Another check or proxy change is running. Try again in a few seconds."
+msgstr ""
+
+#. translators: %s is a time span like "2 hours".
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "The last automatic check was %s ago. While checks do not run, the plugin cannot react to the blocks. If this happens often, set up a real server cron with the external cron address in Settings (Advanced mode)."
 msgstr ""

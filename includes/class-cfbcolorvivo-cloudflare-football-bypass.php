@@ -22,6 +22,12 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	/** Consecutive checks without being able to read Cloudflare before alerting, when no change was pending. */
 	const READ_FAILURES_BEFORE_ALERT = 3;
 
+	/** Option used as a lock while an operation is changing the proxy. */
+	const LOCK_OPTION = 'cfbcolorvivo_operation_lock';
+
+	/** Seconds after which a lock left behind by an interrupted request is ignored. */
+	const LOCK_TIMEOUT = 600;
+
 
 	/**
 	 * Option name for plugin settings.
@@ -79,6 +85,13 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	 */
 	private $settings_cache = null;
 
+	/**
+	 * Value of the lock held by this request, empty when it holds none.
+	 *
+	 * @var string
+	 */
+	private $lock_token = '';
+
 	/** Initialize plugin hooks and paths. */
 	public function __construct() {
 		$upload_base              = wp_upload_dir()['basedir'];
@@ -98,6 +111,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		add_action( 'admin_init', array( $this, 'ensure_cron_scheduled' ) );
 		add_action( 'admin_notices', array( $this, 'settings_save_notices' ) );
 		add_action( 'admin_notices', array( $this, 'proxy_failure_notice' ) );
+		add_action( 'admin_notices', array( $this, 'delayed_check_notice' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_scripts' ) );
 
 		add_action( $this->cron_hook, array( $this, 'check_football_and_manage_cloudflare' ) );
@@ -704,8 +718,8 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 		$remote_addr = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
 		$this->log_event( 'external_cron', 'Cron externo disparado', array( 'ip' => $this->anonymize_ip( $remote_addr ) ) );
-		$this->check_football_and_manage_cloudflare();
-		wp_die( 'CFB cron OK', '', array( 'response' => 200 ) );
+		$done = $this->check_football_and_manage_cloudflare();
+		wp_die( $done ? 'CFB cron OK' : 'CFB cron OK (already running)', '', array( 'response' => 200 ) );
 	}
 
 	/* ================== Normalización / Migración ================== */
@@ -809,7 +823,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			'signature' => sanitize_text_field( (string) ( $in['signature'] ?? '' ) ),
 			'count'     => intval( $in['count'] ?? 0 ),
 			'alert'     => empty( $in['alert'] ) ? 0 : 1,
-			'notified'  => empty( $in['notified'] ) ? 0 : 1,
+			'notified'  => intval( $in['notified'] ?? 0 ), // Momento del último email de alerta, 0 si no se ha enviado.
 			'awaiting'  => empty( $in['awaiting'] ) ? 0 : 1,
 		);
 	}
@@ -1049,7 +1063,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 
 		// Registrar script handle para asociar inline scripts.
-		wp_register_script( 'cfbcolorvivo-admin', false, array(), '2.1.0', true );
+		wp_register_script( 'cfbcolorvivo-admin', false, array(), '2.1.1', true );
 		wp_enqueue_script( 'cfbcolorvivo-admin' );
 
 		// Pasar datos al JavaScript.
@@ -1064,7 +1078,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		);
 
 		// Estilos de la interfaz de administración.
-		wp_register_style( 'cfbcolorvivo-admin', false, array(), '2.1.0' );
+		wp_register_style( 'cfbcolorvivo-admin', false, array(), '2.1.1' );
 		wp_enqueue_style( 'cfbcolorvivo-admin' );
 		wp_add_inline_style( 'cfbcolorvivo-admin', $this->get_admin_css() );
 
@@ -1331,6 +1345,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
                             refreshTable(d.html || '');
                             refreshSummary();
                         } else {
+                            if (res.data && res.data.message) println('Error: ' + res.data.message);
                             if (res.data && res.data.raw) println(String(res.data.raw).substring(0,1000));
                         }
                     });
@@ -1977,7 +1992,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$checked = ! empty( $s['email_notifications'] ) ? 'checked' : '';
 		echo '<label><input type="checkbox" name="' . esc_attr( $this->option_name ) . '[email_notifications]" value="1" ' . esc_attr( $checked ) . '> ' . esc_html__( 'Send an email when the bypass turns on or off automatically', 'es-football-bypass-for-cloudflare' ) . '</label>';
 		echo '<p class="description">' . esc_html__( 'Emails are sent only on actual state changes from the cron (not on manual override). A 2-minute throttle prevents bursts if the feed oscillates.', 'es-football-bypass-for-cloudflare' ) . '</p>';
-		echo '<p class="description">' . esc_html__( 'You also get one alert when Cloudflare does not confirm a change after a second attempt. The usual email is sent only once every record is confirmed.', 'es-football-bypass-for-cloudflare' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'You also get one alert when Cloudflare does not confirm a change after a second attempt. The usual email is sent only once every record is confirmed.', 'es-football-bypass-for-cloudflare' ) . ' ' . esc_html__( 'The alert is repeated every 6 hours while the failure lasts.', 'es-football-bypass-for-cloudflare' ) . '</p>';
 	}
 
 	/** Render the notifications recipient email field. */
@@ -2486,8 +2501,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 20,
+					'headers'     => $headers,
+					'timeout'     => 20,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -2509,8 +2525,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 20,
+					'headers'     => $headers,
+					'timeout'     => 20,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -2532,8 +2549,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 20,
+					'headers'     => $headers,
+					'timeout'     => 20,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -2554,8 +2572,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$r = wp_remote_get(
 			$url,
 			array(
-				'headers' => $headers,
-				'timeout' => 20,
+				'headers'     => $headers,
+				'timeout'     => 20,
+				'redirection' => 0, // No llevar las credenciales a otra dirección.
 			)
 		);
 		if ( is_wp_error( $r ) ) {
@@ -2582,8 +2601,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$r = wp_remote_get(
 			$url,
 			array(
-				'headers' => $headers,
-				'timeout' => 30,
+				'headers'     => $headers,
+				'timeout'     => 30,
+				'redirection' => 0, // No llevar las credenciales a otra dirección.
 			)
 		);
 		if ( is_wp_error( $r ) ) {
@@ -2629,14 +2649,17 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$accum       = array();
 		$max_pages   = 50;
 		$total_pages = 1;
+		$read        = 0;
+		$expected    = null;
 		do {
 			$url = 'https://api.cloudflare.com/client/v4/zones/' . rawurlencode( $s['cloudflare_zone_id'] ) . '/dns_records?per_page=' . $per_page . '&page=' . $page;
 			$this->trace( $trace, 'GET ' . $url );
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 30,
+					'headers'     => $headers,
+					'timeout'     => 30,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -2664,6 +2687,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 			$ri = $json['result_info'] ?? null;
 			if ( $ri && isset( $ri['total_count'], $ri['per_page'] ) && intval( $ri['per_page'] ) > 0 ) {
+				$expected    = (int) $ri['total_count'];
 				$total_pages = (int) ceil( $ri['total_count'] / $ri['per_page'] );
 				$this->trace( $trace, 'result_info: count=' . ( isset( $ri['count'] ) ? $ri['count'] : '?' ) . ' total=' . $ri['total_count'] . ' per_page=' . $ri['per_page'] . ' page=' . $ri['page'] . ' total_pages=' . $total_pages );
 			} else {
@@ -2671,6 +2695,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				$total_pages = $page;
 			}
 
+			$read += count( $json['result'] );
 			foreach ( $json['result'] as $rr ) {
 				$t = isset( $rr['type'] ) ? strtoupper( $rr['type'] ) : '';
 				if ( ! in_array( $t, $allowed_types, true ) ) {
@@ -2690,6 +2715,11 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			++$page;
 			$complete = $page > $total_pages;
 		} while ( ! $complete && $page <= $max_pages );
+
+		if ( $complete && null !== $expected && $read !== $expected ) {
+			$this->trace( $trace, 'Lectura incompleta: ' . $read . ' registros de ' . $expected . '.' );
+			$complete = false;
+		}
 
 		return $accum;
 	}
@@ -2716,10 +2746,11 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$r = wp_remote_request(
 			'https://api.cloudflare.com/client/v4/zones/' . rawurlencode( $s['cloudflare_zone_id'] ) . '/dns_records/' . rawurlencode( $record_id ),
 			array(
-				'method'  => 'PATCH',
-				'headers' => $this->api_headers( $s ),
-				'timeout' => 30,
-				'body'    => wp_json_encode( $payload ),
+				'method'      => 'PATCH',
+				'headers'     => $this->api_headers( $s ),
+				'timeout'     => 30,
+				'redirection' => 0, // No llevar las credenciales a otra dirección.
+				'body'        => wp_json_encode( $payload ),
 			)
 		);
 		if ( is_wp_error( $r ) ) {
@@ -3097,8 +3128,68 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 	/* ================== Lógica automática por JSON ================== */
 
-	/** Check football block status and toggle Cloudflare proxy accordingly. */
+	/**
+	 * Take the lock that keeps two operations from changing the proxy at the same time.
+	 *
+	 * WP-Cron, the external cron and the manual buttons can coincide. It goes straight to the
+	 * database: add_option() is not atomic and the object cache can hold an old value.
+	 *
+	 * @return bool False when another operation is running.
+	 */
+	private function acquire_lock() {
+		global $wpdb;
+		$token = time() . '|' . wp_generate_password( 12, false );
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic lock.
+		$taken = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'off')", self::LOCK_OPTION, $token ) );
+		if ( ! $taken ) {
+			$current = (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::LOCK_OPTION ) );
+			if ( '' === $current || time() - (int) $current < self::LOCK_TIMEOUT ) {
+				return false;
+			}
+			// Solo una petición puede sustituir el bloqueo caducado: la condición incluye su valor.
+			$taken = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $token, self::LOCK_OPTION, $current ) );
+			if ( ! $taken ) {
+				return false;
+			}
+		}
+		// phpcs:enable
+		$this->lock_token = $token;
+
+		// Otra operación puede haber terminado después de que esta petición leyera los ajustes.
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( $this->option_name, 'options' );
+		$this->settings_cache = null;
+		return true;
+	}
+
+	/** Release the lock taken by this request. */
+	private function release_lock() {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic lock.
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::LOCK_OPTION, $this->lock_token ) );
+		$this->lock_token = '';
+	}
+
+	/**
+	 * Check football block status and toggle Cloudflare proxy accordingly.
+	 *
+	 * @return bool False when it was skipped because another operation is running.
+	 */
 	public function check_football_and_manage_cloudflare() {
+		if ( ! $this->acquire_lock() ) {
+			$this->log( 'Auto-check omitido: hay otra operación en curso.' );
+			return false;
+		}
+		try {
+			$this->run_check();
+		} finally {
+			$this->release_lock();
+		}
+		return true;
+	}
+
+	/** Run the check. The caller holds the lock. */
+	private function run_check() {
 		$settings           = $this->get_settings();
 		$calc               = $this->compute_statuses_from_json();
 		$general            = $calc['general'];
@@ -3199,8 +3290,8 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 		if ( $has_records && 0 === $result['failed'] && ( $transition || $was_awaiting ) ) {
 			$this->maybe_send_state_change_email( ! $desired_proxied, $reason );
-		} elseif ( $proxy_status['alert'] && ! $proxy_status['notified'] && $this->maybe_send_failure_email( $result, $desired_proxied ) ) {
-			$settings['proxy_status']['notified'] = 1;
+		} elseif ( $proxy_status['alert'] && $this->is_failure_email_due( $proxy_status['notified'] ) && $this->maybe_send_failure_email( $result, $desired_proxied ) ) {
+			$settings['proxy_status']['notified'] = time();
 			$this->save_settings( $settings );
 		}
 
@@ -3263,7 +3354,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	/**
 	 * Build the stored proxy status from the result of an operation.
 	 *
-	 * The same failure keeps its signature between checks, so it is alerted only once.
+	 * The same failure keeps its signature between checks, so it is not alerted on each one.
 	 *
 	 * @param array $result  Result from apply_proxy_state().
 	 * @param bool  $proxied Requested state.
@@ -3314,6 +3405,38 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$text .= ' · ' . trim( $f['type'] . ' ' . ( '' !== $f['name'] ? $f['name'] : $f['id'] ) ) . ': ' . $f['error'];
 		}
 		return $text;
+	}
+
+	/**
+	 * Tell how late the automatic check is.
+	 *
+	 * @return int Seconds since the last check when it is overdue, 0 when it is on time or does not apply.
+	 */
+	private function check_delay() {
+		$s = $this->get_settings();
+		if ( empty( $s['selected_records'] ) || empty( $s['last_check'] ) ) {
+			return 0;
+		}
+		$last = strtotime( get_gmt_from_date( $s['last_check'] ) . ' UTC' );
+		$age  = $last ? time() - $last : 0;
+		// Media hora como mínimo: WP-Cron depende de las visitas y un retraso corto es normal.
+		return $age > max( 30, 3 * intval( $s['check_interval'] ) ) * MINUTE_IN_SECONDS ? $age : 0;
+	}
+
+	/** Warn in the plugin pages when the automatic check is not running on time. */
+	public function delayed_check_notice() {
+		$screen = get_current_screen();
+		if ( ! current_user_can( 'manage_options' ) || ! $screen || false === strpos( $screen->id, 'cfbcolorvivo-' ) ) {
+			return;
+		}
+		$delay = $this->check_delay();
+		if ( ! $delay ) {
+			return;
+		}
+		echo '<div class="notice notice-warning"><p><strong>ES Football Bypass:</strong> ';
+		/* translators: %s is a time span like "2 hours". */
+		echo esc_html( sprintf( __( 'The last automatic check was %s ago. While checks do not run, the plugin cannot react to the blocks. If this happens often, set up a real server cron with the external cron address in Settings (Advanced mode).', 'es-football-bypass-for-cloudflare' ), human_time_diff( time() - $delay ) ) );
+		echo '</p></div>';
 	}
 
 	/** Warn in the dashboard and the plugin pages while Cloudflare does not confirm the requested state. */
@@ -3562,7 +3685,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				array(
 					'timeout'             => 25,
 					'redirection'         => 5,
-					'user-agent'          => 'ESFB/2.1.0; ' . home_url( '/' ),
+					'user-agent'          => 'ESFB/2.1.1; ' . home_url( '/' ),
 					'limit_response_size' => $max_bytes,
 				)
 			);
@@ -4101,7 +4224,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$site    = get_bloginfo( 'name' );
 		$home    = home_url( '/' );
 		$mgr_url = admin_url( 'admin.php?page=cfbcolorvivo-main' );
-		$version = '2.1.0';
+		$version = '2.1.1';
 
 		if ( $now_active ) {
 			/* translators: %s is the site name. */
@@ -4134,6 +4257,25 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			set_transient( 'cfbcolorvivo_last_email_sent', time(), $throttle_seconds );
 		}
 		$this->log( '[CFB] Email notificación ' . ( $sent ? 'enviada' : 'FALLÓ' ) . ' a ' . $to . ' (estado=' . ( $now_active ? 'bypass activo' : 'bypass inactivo' ) . ')' );
+	}
+
+	/**
+	 * Tell whether the failure alert has to be sent, for the first time or as a reminder.
+	 *
+	 * @param int $last_sent Timestamp of the last alert for this failure, 0 if none.
+	 * @return bool
+	 */
+	private function is_failure_email_due( $last_sent ) {
+		if ( ! $last_sent ) {
+			return true;
+		}
+		/**
+		 * Filters how often the alert is repeated while the same failure lasts, in seconds.
+		 *
+		 * @param int $seconds Seconds between alerts, 0 to send only the first one.
+		 */
+		$interval = (int) apply_filters( 'cfbcolorvivo_failure_reminder_seconds', 6 * HOUR_IN_SECONDS );
+		return $interval > 0 && ( time() - $last_sent ) >= $interval;
 	}
 
 	/**
@@ -4553,13 +4695,23 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		);
 	}
 
+	/** Error returned by the abilities while another operation holds the lock. */
+	private function busy_error() {
+		return new WP_Error(
+			'cfbcolorvivo_busy',
+			__( 'Another check or proxy change is running. Try again in a few seconds.', 'es-football-bypass-for-cloudflare' )
+		);
+	}
+
 	/**
 	 * Ability callback: run the block check and apply the policy.
 	 *
-	 * @return array Result payload matching the registered output schema.
+	 * @return array|WP_Error Result payload matching the registered output schema.
 	 */
 	public function ability_run_check() {
-		$this->check_football_and_manage_cloudflare();
+		if ( ! $this->check_football_and_manage_cloudflare() ) {
+			return $this->busy_error();
+		}
 		$s = $this->get_settings();
 		$this->log_event(
 			'manual',
@@ -4607,6 +4759,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 		$log    = array();
 		$report = $this->apply_proxy_to_records( $proxied, $log );
+		if ( null === $report ) {
+			return $this->busy_error();
+		}
 
 		$this->log_event(
 			'manual',
@@ -4730,8 +4885,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 20,
+					'headers'     => $headers,
+					'timeout'     => 20,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -4763,8 +4919,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 20,
+					'headers'     => $headers,
+					'timeout'     => 20,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -4796,8 +4953,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 20,
+					'headers'     => $headers,
+					'timeout'     => 20,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -4831,8 +4989,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			$r = wp_remote_get(
 				$url,
 				array(
-					'headers' => $headers,
-					'timeout' => 20,
+					'headers'     => $headers,
+					'timeout'     => 20,
+					'redirection' => 0, // No llevar las credenciales a otra dirección.
 				)
 			);
 			if ( is_wp_error( $r ) ) {
@@ -4986,7 +5145,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$log = array();
 		$this->trace( $log, 'Ejecucion manual: comprobando JSON de IPs y aplicando politica…' );
 		$this->persist_selected_from_ajax();
-		$this->check_football_and_manage_cloudflare();
+		if ( ! $this->check_football_and_manage_cloudflare() ) {
+			$this->send_busy_response( $log );
+		}
 		$s = $this->get_settings();
 		$this->log_event(
 			'manual',
@@ -5015,6 +5176,20 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	}
 
 	/**
+	 * Answer an AJAX request that found another operation running.
+	 *
+	 * @param array $log Trace log.
+	 */
+	private function send_busy_response( array $log ) {
+		wp_send_json_error(
+			array(
+				'message' => 'Hay otra comprobación o cambio de proxy en curso. Espera unos segundos y vuelve a intentarlo.',
+				'log'     => $log,
+			)
+		);
+	}
+
+	/**
 	 * Apply a proxy state to the managed DNS records and report it line by line.
 	 *
 	 * Shared by the "Force Proxy ON/OFF" AJAX actions and the Abilities API, so both
@@ -5022,7 +5197,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	 *
 	 * @param bool  $proxied True for Proxied (CDN), false for DNS Only.
 	 * @param array $log     Trace log, appended by reference.
-	 * @return array {
+	 * @return array|null Null when another operation is running, otherwise {
 	 *     @type int   $ok      Records actually changed.
 	 *     @type int   $skipped Records already in the requested state.
 	 *     @type int   $failed  Records that could not be updated.
@@ -5032,7 +5207,20 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	 */
 	private function apply_proxy_to_records( $proxied, array &$log ) {
 		$state  = $proxied ? 'ON' : 'OFF';
-		$result = $this->apply_proxy_state( $proxied, $log );
+		if ( ! $this->acquire_lock() ) {
+			return null;
+		}
+		try {
+			$result = $this->apply_proxy_state( $proxied, $log );
+			// Con el estado que pedía el plugin ya confirmado a mano, el aviso de fallo deja de tener sentido.
+			$s = $this->get_settings();
+			if ( 0 === $result['failed'] && $s['proxy_status']['alert'] && $s['proxy_status']['requested'] === $state ) {
+				$s['proxy_status'] = $this->build_proxy_status( $result, $proxied, $s['proxy_status'] );
+				$this->save_settings( $s );
+			}
+		} finally {
+			$this->release_lock();
+		}
 		$lines  = array();
 		foreach ( $result['rows'] as $row ) {
 			$label = trim( $row['type'] . ' ' . ( '' !== $row['name'] ? $row['name'] : $row['id'] ) );
@@ -5043,13 +5231,6 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			} else {
 				$lines[] = 'SKIP: ' . $label . ( 'not_proxiable' === $row['status'] ? ' (no admite proxy)' : ' (ya ' . $state . ')' );
 			}
-		}
-
-		// Con el estado que pedía el plugin ya confirmado a mano, el aviso de fallo deja de tener sentido.
-		$s = $this->get_settings();
-		if ( 0 === $result['failed'] && $s['proxy_status']['alert'] && $s['proxy_status']['requested'] === $state ) {
-			$s['proxy_status'] = $this->build_proxy_status( $result, $proxied, $s['proxy_status'] );
-			$this->save_settings( $s );
 		}
 
 		return array(
@@ -5086,6 +5267,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 
 		$report = $this->apply_proxy_to_records( false, $log );
+		if ( null === $report ) {
+			$this->send_busy_response( $log );
+		}
 		$ok     = $report['ok'];
 		$fail   = $report['failed'];
 		$lines  = $report['lines'];
@@ -5141,6 +5325,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 
 		$report = $this->apply_proxy_to_records( true, $log );
+		if ( null === $report ) {
+			$this->send_busy_response( $log );
+		}
 		$ok     = $report['ok'];
 		$fail   = $report['failed'];
 		$lines  = $report['lines'];

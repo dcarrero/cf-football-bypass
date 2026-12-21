@@ -3,7 +3,7 @@
 # This file is distributed under the GPL v2 or later.
 msgid ""
 msgstr ""
-"Project-Id-Version: ES Football Bypass for Cloudflare 2.1.0\n"
+"Project-Id-Version: ES Football Bypass for Cloudflare 2.1.1\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/es-football-"
 "bypass-for-cloudflare\n"
 "POT-Creation-Date: 2026-04-18T08:31:42+00:00\n"
@@ -831,3 +831,17 @@ msgstr "También recibirás una alerta cuando Cloudflare no confirme un cambio t
 #: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
 msgid "Cloudflare confirmed the state requested by the last automatic check on every managed record."
 msgstr "Cloudflare confirmó en todos los registros gestionados el estado que pidió la última comprobación automática."
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "The alert is repeated every 6 hours while the failure lasts."
+msgstr "La alerta se repite cada 6 horas mientras dure el fallo."
+
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+msgid "Another check or proxy change is running. Try again in a few seconds."
+msgstr "Hay otra comprobación o cambio de proxy en curso. Inténtalo de nuevo en unos segundos."
+
+#. translators: %s is a time span like "2 hours".
+#: includes/class-cfbcolorvivo-cloudflare-football-bypass.php
+#, php-format
+msgid "The last automatic check was %s ago. While checks do not run, the plugin cannot react to the blocks. If this happens often, set up a real server cron with the external cron address in Settings (Advanced mode)."
+msgstr "La última comprobación automática fue hace %s. Mientras no haya comprobaciones, el plugin no puede reaccionar a los bloqueos. Si ocurre a menudo, configura un cron real del servidor con la dirección de cron externo que aparece en Configuración (modo Avanzado)."
