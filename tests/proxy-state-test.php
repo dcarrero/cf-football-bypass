@@ -13,6 +13,7 @@ error_reporting( E_ALL );
 set_error_handler( function ( $n, $m, $f, $l ) { throw new ErrorException( $m, 0, $n, $f, $l ); } );
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'MINUTE_IN_SECONDS', 60 );
+define( 'HOUR_IN_SECONDS', 3600 );
 define( 'DAY_IN_SECONDS', 86400 );
 define( 'FS_CHMOD_FILE', 0644 );
 
@@ -22,6 +23,7 @@ class WP_Error {
 	function get_error_message() { return $this->m; }
 }
 class CF {
+	static $total_skew = 0;
 	static $zone, $reads, $writes, $read_fail, $write_fail, $ignore_writes, $per_page, $fail_page, $mails, $mail_ok, $opts = array(), $tr = array();
 }
 function is_wp_error( $x ) { return $x instanceof WP_Error; }
@@ -47,7 +49,8 @@ function wp_list_filter( $l, $a ) { return array_filter( $l, function ( $i ) use
 function wp_remote_retrieve_response_code( $r ) { return $r['c']; }
 function wp_remote_retrieve_body( $r ) { return $r['b']; }
 function wp_remote_retrieve_header() { return ''; }
-function wp_remote_get( $u ) {
+function wp_remote_get( $u, $a ) {
+	check( 0 === $a['redirection'], 'las lecturas no siguen redirecciones' );
 	++CF::$reads;
 	parse_str( parse_url( $u, PHP_URL_QUERY ), $q );
 	if ( CF::$read_fail > 0 || (int) $q['page'] === CF::$fail_page ) {
@@ -57,11 +60,12 @@ function wp_remote_get( $u ) {
 	return array( 'c' => 200, 'b' => json_encode( array(
 		'success'     => true,
 		'result'      => array_slice( CF::$zone, ( $q['page'] - 1 ) * CF::$per_page, CF::$per_page ),
-		'result_info' => array( 'total_count' => count( CF::$zone ), 'per_page' => CF::$per_page, 'page' => (int) $q['page'] ),
+		'result_info' => array( 'total_count' => count( CF::$zone ) + CF::$total_skew, 'per_page' => CF::$per_page, 'page' => (int) $q['page'] ),
 	) ) );
 }
 function wp_remote_request( $u, $a ) {
 	++CF::$writes;
+	check( 0 === $a['redirection'], 'los cambios no siguen redirecciones' );
 	$p  = json_decode( $a['body'], true );
 	$id = basename( $u );
 	check( 'PATCH' === $a['method'] && ! array_diff( array_keys( $p ), array( 'proxied', 'ttl' ) ), 'solo se envía el campo proxied (y ttl)' );
@@ -79,6 +83,31 @@ function wp_remote_request( $u, $a ) {
 	}
 	return array( 'c' => 404, 'b' => '{"success":false,"errors":[{"message":"Record not found"}]}' );
 }
+
+function wp_cache_delete() {}
+function get_gmt_from_date( $d ) { return $d; }
+/** Doble de $wpdb: solo entiende las consultas del bloqueo. */
+class LockDB {
+	public $options = 'wp_options';
+	public $row     = null;
+	function prepare( $q, ...$a ) { return array( $q, $a ); }
+	function get_var( $q ) { return $this->row; }
+	function query( $q ) {
+		list( $sql, $a ) = $q;
+		if ( 0 === strpos( $sql, 'INSERT' ) ) {
+			if ( null !== $this->row ) { return 0; }
+			$this->row = $a[1];
+		} elseif ( 0 === strpos( $sql, 'UPDATE' ) ) {
+			if ( $this->row !== $a[2] ) { return 0; }
+			$this->row = $a[0];
+		} else {
+			if ( $this->row !== $a[1] ) { return 0; }
+			$this->row = null;
+		}
+		return 1;
+	}
+}
+$GLOBALS['wpdb'] = new LockDB();
 
 $fails = 0;
 $total = 0;
@@ -105,6 +134,11 @@ class Bypass extends Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$r = new ReflectionMethod( 'Cfbcolorvivo_Cloudflare_Football_Bypass', $m );
 		if ( PHP_VERSION_ID < 80100 ) { $r->setAccessible( true ); }
 		return $r->invokeArgs( $o, $a );
+	}
+	static function apply( $o, $proxied, &$log ) {
+		$r = new ReflectionMethod( 'Cfbcolorvivo_Cloudflare_Football_Bypass', 'apply_proxy_to_records' );
+		if ( PHP_VERSION_ID < 80100 ) { $r->setAccessible( true ); }
+		return $r->invokeArgs( $o, array( $proxied, &$log ) );
 	}
 	static function set( $o, $p, $v ) {
 		$r = new ReflectionProperty( 'Cfbcolorvivo_Cloudflare_Football_Bypass', $p );
@@ -314,6 +348,45 @@ check( 2 === count( Bypass::call( $b, 'read_log_entries', 0, true ) ) && 4 === c
 check( Bypass::call( $b, 'is_change_entry', array( 'type' => 'cron', 'message' => '', 'context' => array( 'cambios' => 'Se aplicaron 1 cambios de proxy.' ) ) ), 'historial: entradas de la 2.0.x' );
 check( '2026-12-21 09:51:38 CET' === Bypass::call( $b, 'format_feed_time', '2026-12-21 08:51:38Z' ), 'fecha del feed en hora local' );
 check( '—' === Bypass::call( $b, 'format_feed_time', '' ) && 'zzz' === Bypass::call( $b, 'format_feed_time', 'zzz' ), 'fecha del feed vacía o rara' );
+
+// 17. Bloqueo entre operaciones simultáneas.
+global $wpdb;
+$b         = site( array( rec( 'a', 'example.com' ) ), array( 'a' ) );
+check( null === $wpdb->row, 'bloqueo: liberado al terminar' );
+$wpdb->row = time() . '|otra';
+$b->blocks = true;
+check( false === $b->check_football_and_manage_cloudflare() && proxied( 'a' ) && null !== $wpdb->row, 'bloqueo: la segunda comprobación no hace nada' );
+$log = array();
+check( null === Bypass::apply( $b, false, $log ) && proxied( 'a' ), 'bloqueo: tampoco el cambio manual' );
+$wpdb->row = ( time() - 601 ) . '|abandonado';
+check( true === $b->check_football_and_manage_cloudflare() && ! proxied( 'a' ) && null === $wpdb->row, 'bloqueo: uno abandonado caduca' );
+
+// 18. Recordatorio cada seis horas.
+$b              = site( array( rec( 'a', 'example.com' ) ), array( 'a' ) );
+CF::$write_fail = 999;
+run( $b, true );
+CF::$opts['cfbcolorvivo_settings']['proxy_status']['notified'] -= 5 * 3600;
+run( $b, true );
+check( 1 === count( CF::$mails ), 'recordatorio: antes de seis horas no se repite' );
+CF::$opts['cfbcolorvivo_settings']['proxy_status']['notified'] -= 3600;
+run( $b, true );
+run( $b, true );
+check( 2 === count( CF::$mails ), 'recordatorio: se repite una vez a las seis horas' );
+
+// 19. El total que anuncia Cloudflare no cuadra con lo leído.
+$b              = site( array( rec( 'a', 'example.com' ), rec( 'w', 'www.example.com' ) ), array( 'a', 'w' ) );
+CF::$zone       = array( CF::$zone[0] );
+CF::$total_skew = 1;
+run( $b, false );
+CF::$total_skew = 0;
+check( 2 === count( opt()['dns_records_cache'] ), 'total distinto: lectura descartada' );
+
+// 20. Comprobaciones con retraso.
+$b = site( array( rec( 'a', 'example.com' ) ), array( 'a' ) );
+check( 0 === Bypass::call( $b, 'check_delay' ), 'retraso: al día' );
+CF::$opts['cfbcolorvivo_settings']['last_check'] = gmdate( 'Y-m-d H:i:s', time() - 7200 );
+Bypass::set( $b, 'settings_cache', null );
+check( Bypass::call( $b, 'check_delay' ) >= 7200, 'retraso: dos horas' );
 
 echo $fails ? "$fails de $total comprobaciones han fallado\n" : "OK: $total comprobaciones\n";
 exit( $fails ? 1 : 0 );

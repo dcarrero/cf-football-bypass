@@ -4,7 +4,7 @@ Tags: cloudflare, dns, football, bypass, ip-blocking
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.0
+Stable tag: 2.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Text Domain: es-football-bypass-for-cloudflare
@@ -143,7 +143,7 @@ In case of an error querying hayahora.futbol, the plugin assumes there is NO foo
 No, this plugin is specifically designed to work with Cloudflare. Your DNS must be managed by Cloudflare.
 
 = What if Cloudflare does not apply the change? =
-After asking for a change, the plugin reads the records again to confirm it. If a record is not in the requested state it tries a second time, and if that fails too it shows a notice in the dashboard, records it in the log and, with email notifications enabled, sends you one alert. It keeps trying on every check. If a record was deleted and created again in Cloudflare, the plugin finds it by name and type when there is only one possible match.
+After asking for a change, the plugin reads the records again to confirm it. If a record is not in the requested state it tries a second time, and if that fails too it shows a notice in the dashboard, records it in the log and, with email notifications enabled, sends you an alert, repeated every 6 hours while the failure lasts. It keeps trying on every check. If a record was deleted and created again in Cloudflare, the plugin finds it by name and type when there is only one possible match.
 
 = Does it affect my website's SEO? =
 It should not negatively affect SEO. The plugin only temporarily changes whether your site goes through the Cloudflare proxy or not. Content and URLs remain the same.
@@ -231,6 +231,13 @@ You can check if it's scheduled in Tools > Site Health > Info > Scheduled Events
 3. "Is there football now?" page: a quick yes or no answer on whether La Liga IP blocks are active, with the time of the last feed update and the affected ISPs.
 
 == Changelog ==
+
+= 2.1.1 =
+* NEW: The failure alert is repeated every 6 hours while the failure lasts (filter `cfbcolorvivo_failure_reminder_seconds`, 0 to send it only once)
+* NEW: The plugin pages warn when the last automatic check is overdue
+* FIX: WP-Cron, the external cron and the manual buttons can no longer change the proxy at the same time. A second operation is skipped, or answers that another one is running
+* HARDENING: Requests to Cloudflare do not follow redirects, so the credentials are never sent to another address
+* HARDENING: A read of the DNS records is discarded when it does not match the total announced by Cloudflare
 
 = 2.1.0 =
 * FIX: The bypass is marked as active, and its email sent, only when Cloudflare confirms the change. Before, a rejected change or a record that no longer existed was reported as a success
@@ -419,6 +426,9 @@ You can check if it's scheduled in Tools > Site Health > Info > Scheduled Events
 * Integrated cron system
 
 == Upgrade Notice ==
+
+= 2.1.1 =
+Prevents simultaneous checks, repeats the failure alert every 6 hours and warns when checks are overdue. No configuration changes are needed.
 
 = 2.1.0 =
 Fixes false "proxy disabled" confirmations: changes are now verified in Cloudflare, retried and alerted if they fail. After updating, check on the Operation page that no selected record is shown as not found.

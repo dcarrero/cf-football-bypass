@@ -4,7 +4,7 @@ Tags: cloudflare, dns, futbol, bypass, bloqueo-ip
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.0
+Stable tag: 2.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Text Domain: es-football-bypass-for-cloudflare
@@ -143,7 +143,7 @@ En caso de error al consultar hayahora.futbol, el plugin asume por seguridad que
 No, este plugin está diseñado específicamente para funcionar con Cloudflare. Tus DNS deben estar gestionados por Cloudflare.
 
 = ¿Y si Cloudflare no aplica el cambio? =
-Tras pedir un cambio, el plugin vuelve a leer los registros para confirmarlo. Si alguno no está en el estado solicitado lo intenta una segunda vez, y si también falla muestra un aviso en el escritorio, lo anota en el log y, con los avisos por email activados, te envía una alerta. Lo sigue intentando en cada comprobación. Si un registro se borró y se creó de nuevo en Cloudflare, el plugin lo localiza por nombre y tipo cuando solo hay una coincidencia posible.
+Tras pedir un cambio, el plugin vuelve a leer los registros para confirmarlo. Si alguno no está en el estado solicitado lo intenta una segunda vez, y si también falla muestra un aviso en el escritorio, lo anota en el log y, con los avisos por email activados, te envía una alerta, que se repite cada 6 horas mientras dure el fallo. Lo sigue intentando en cada comprobación. Si un registro se borró y se creó de nuevo en Cloudflare, el plugin lo localiza por nombre y tipo cuando solo hay una coincidencia posible.
 
 = ¿Afecta al SEO de mi web? =
 No debería afectar negativamente al SEO. El plugin solo cambia temporalmente si tu sitio pasa o no por el proxy de Cloudflare. El contenido y las URLs permanecen iguales.
@@ -231,6 +231,13 @@ Puedes comprobar si está programado en Herramientas > Salud del sitio > Informa
 3. Página "¿Hay fútbol ahora?": respuesta rápida de sí o no sobre si hay bloqueos de IPs de La Liga activos, con la hora de la última actualización del feed y los ISPs afectados.
 
 == Changelog ==
+
+= 2.1.1 =
+* NUEVO: La alerta de fallo se repite cada 6 horas mientras dure (filtro `cfbcolorvivo_failure_reminder_seconds`, 0 para enviarla una sola vez)
+* NUEVO: Las páginas del plugin avisan cuando la última comprobación automática lleva retraso
+* FIX: WP-Cron, el cron externo y los botones manuales ya no pueden cambiar el proxy a la vez. La segunda operación se omite o responde que hay otra en curso
+* REFUERZO: Las peticiones a Cloudflare no siguen redirecciones, así que las credenciales nunca se envían a otra dirección
+* REFUERZO: Una lectura de los registros DNS se descarta si no cuadra con el total que anuncia Cloudflare
 
 = 2.1.0 =
 * FIX: El bypass se marca como activo, y se envía su email, solo cuando Cloudflare confirma el cambio. Antes, un cambio rechazado o un registro que ya no existía se daban por buenos
@@ -419,6 +426,9 @@ Puedes comprobar si está programado en Herramientas > Salud del sitio > Informa
 * Sistema de cron integrado
 
 == Upgrade Notice ==
+
+= 2.1.1 =
+Evita comprobaciones simultáneas, repite la alerta de fallo cada 6 horas y avisa si las comprobaciones llevan retraso. No hace falta cambiar la configuración.
 
 = 2.1.0 =
 Corrige las falsas confirmaciones de "proxy desactivado": los cambios se verifican en Cloudflare, se reintentan y se avisa si fallan. Tras actualizar, comprueba en la página de Operación que ningún registro seleccionado aparece como no encontrado.
