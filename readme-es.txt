@@ -4,7 +4,7 @@ Tags: cloudflare, dns, futbol, bypass, bloqueo-ip
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.0.3
+Stable tag: 2.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Text Domain: es-football-bypass-for-cloudflare
@@ -117,7 +117,7 @@ El plugin consulta periódicamente el endpoint https://hayahora.futbol/estado/da
 
 = API de Cloudflare =
 El plugin utiliza la API oficial de Cloudflare (https://api.cloudflare.com/client/v4/) para leer los registros DNS y alternar el estado del proxy (Proxied/DNS Only) en los registros seleccionados. Requiere las credenciales de API que tú proporcionas en los ajustes del plugin. Las credenciales se almacenan en la base de datos de WordPress y se envían vía cabeceras HTTPS a Cloudflare.
-- Datos enviados: credenciales de API (en cabeceras), modificaciones de registros DNS (record ID, tipo, nombre, contenido, estado proxied).
+- Datos enviados: credenciales de API (en cabeceras), modificaciones de registros DNS (record ID, estado proxied y TTL automático).
 - URL: https://api.cloudflare.com/
 - Términos del servicio: https://www.cloudflare.com/terms/
 - Política de privacidad: https://www.cloudflare.com/privacypolicy/
@@ -141,6 +141,9 @@ En caso de error al consultar hayahora.futbol, el plugin asume por seguridad que
 
 = ¿Puedo usarlo con cualquier proveedor de DNS? =
 No, este plugin está diseñado específicamente para funcionar con Cloudflare. Tus DNS deben estar gestionados por Cloudflare.
+
+= ¿Y si Cloudflare no aplica el cambio? =
+Tras pedir un cambio, el plugin vuelve a leer los registros para confirmarlo. Si alguno no está en el estado solicitado lo intenta una segunda vez, y si también falla muestra un aviso en el escritorio, lo anota en el log y, con los avisos por email activados, te envía una alerta. Lo sigue intentando en cada comprobación. Si un registro se borró y se creó de nuevo en Cloudflare, el plugin lo localiza por nombre y tipo cuando solo hay una coincidencia posible.
 
 = ¿Afecta al SEO de mi web? =
 No debería afectar negativamente al SEO. El plugin solo cambia temporalmente si tu sitio pasa o no por el proxy de Cloudflare. El contenido y las URLs permanecen iguales.
@@ -194,7 +197,7 @@ WordPress deduce el método HTTP de las anotaciones de cada ability, así que lo
 * `set-proxy` está anotada como `destructive`, así que se sirve por **DELETE**. Pasa su entrada como parámetros de consulta (`?input[mode]=off`): en las peticiones DELETE no se lee el cuerpo JSON.
 
 = es-football-bypass/get-status =
-Solo lectura. Devuelve si hay bloqueos de IPs activos ahora mismo, si este sitio resuelve a una IP bloqueada, si el bypass está actuando, las IPs resueltas, cuántos registros se gestionan y las marcas de tiempo de la última comprobación y del feed.
+Solo lectura. Devuelve si hay bloqueos de IPs activos ahora mismo, si este sitio resuelve a una IP bloqueada, si el bypass está actuando, las IPs resueltas, cuántos registros se gestionan, si Cloudflare confirmó el último estado solicitado (`proxy_confirmed`) y las marcas de tiempo de la última comprobación y del feed.
 
 = es-football-bypass/list-dns-records =
 Solo lectura. Devuelve los registros DNS en caché con su estado de proxy y si el plugin los gestiona. Entrada opcional: `type` (`A`, `AAAA` o `CNAME`) y `managed_only`.
@@ -213,7 +216,7 @@ Forzar el proxy con `set-proxy` o con los botones manuales es una acción puntua
 == Logs and Auditing ==
 
 = ¿Dónde puedo ver el historial de acciones? =
-En el menú ES Football Bypass for Cloudflare > Logs. Muestra las últimas ejecuciones automáticas (cron interno o externo) y las acciones manuales con fecha, detalle y usuario.
+En el menú ES Football Bypass for Cloudflare > Logs. Muestra las últimas ejecuciones automáticas (cron interno o externo) y las acciones manuales con fecha, detalle y usuario. De entrada lista solo los cambios de proxy y las incidencias, con el estado solicitado y el confirmado de cada registro; "Todos los eventos" muestra cada comprobación. El menú está disponible en modo Avanzado.
 
 = ¿Puedo desactivar el registro de logs? =
 Sí. En ES Football Bypass > Configuración puedes desactivar el registro o ajustar los días de retención (mínimo 1). Los logs se guardan en el directorio uploads, en `es-football-bypass-for-cloudflare/logs/`, protegidos con .htaccess.
@@ -228,6 +231,19 @@ Puedes comprobar si está programado en Herramientas > Salud del sitio > Informa
 3. Página "¿Hay fútbol ahora?": respuesta rápida de sí o no sobre si hay bloqueos de IPs de La Liga activos, con la hora de la última actualización del feed y los ISPs afectados.
 
 == Changelog ==
+
+= 2.1.0 =
+* FIX: El bypass se marca como activo, y se envía su email, solo cuando Cloudflare confirma el cambio. Antes, un cambio rechazado o un registro que ya no existía se daban por buenos
+* FIX: El historial muestra el estado confirmado por Cloudflare tras el cambio, no el anterior
+* FIX: Una lectura fallida o incompleta de los registros de Cloudflare ya no sustituye la lista guardada
+* FIX: Un registro seleccionado que falta en Cloudflare ya no desaparece de la selección sin aviso; se muestra como no encontrado
+* FIX: Las fechas del feed de bloqueos y de la próxima comprobación se muestran en la zona horaria del sitio, no en UTC
+* NUEVO: Los registros borrados y creados de nuevo en Cloudflare se recuperan solos por nombre y tipo cuando hay una única coincidencia posible
+* NUEVO: Los cambios se verifican en Cloudflare con un segundo intento, y un fallo persistente genera una alerta por email y un aviso en el escritorio
+* NUEVO: La página de Logs se abre con una vista de cambios de proxy e incidencias de todo el periodo de retención
+* NUEVO: Las abilities `get-status` y `run-check` devuelven `proxy_confirmed`
+* CAMBIO: Los cambios de proxy se envían con PATCH y solo con los campos del proxy, así que el resto del registro DNS no se toca
+* CAMBIO: Sin registros DNS seleccionados, el plugin ya no marca el bypass como activo ni envía emails
 
 = 2.0.3 =
 * FIX: El ajuste de cron externo decía que dejar el token vacío desactivaba el endpoint, pero un campo vacío genera un token nuevo. El texto explica ahora que el endpoint está siempre disponible y solo atiende peticiones con el token
@@ -403,6 +419,9 @@ Puedes comprobar si está programado en Herramientas > Salud del sitio > Informa
 * Sistema de cron integrado
 
 == Upgrade Notice ==
+
+= 2.1.0 =
+Corrige las falsas confirmaciones de "proxy desactivado": los cambios se verifican en Cloudflare, se reintentan y se avisa si fallan. Tras actualizar, comprueba en la página de Operación que ningún registro seleccionado aparece como no encontrado.
 
 = 2.0.3 =
 Aclara cómo funciona el endpoint de cron externo y actualiza la protección de la carpeta de logs para Apache 2.4. No hace falta cambiar la configuración.

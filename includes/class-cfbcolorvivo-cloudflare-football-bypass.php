@@ -16,6 +16,12 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	/** Minimum length accepted when an administrator sets the external cron token by hand. */
 	const MIN_CRON_SECRET_LENGTH = 16;
 
+	/** How many times a proxy change is sent to Cloudflare before it is reported as failed. */
+	const PROXY_ATTEMPTS = 2;
+
+	/** Consecutive checks without being able to read Cloudflare before alerting, when no change was pending. */
+	const READ_FAILURES_BEFORE_ALERT = 3;
+
 
 	/**
 	 * Option name for plugin settings.
@@ -91,6 +97,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		add_action( 'admin_init', array( $this, 'settings_init' ) );
 		add_action( 'admin_init', array( $this, 'ensure_cron_scheduled' ) );
 		add_action( 'admin_notices', array( $this, 'settings_save_notices' ) );
+		add_action( 'admin_notices', array( $this, 'proxy_failure_notice' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_scripts' ) );
 
 		add_action( $this->cron_hook, array( $this, 'check_football_and_manage_cloudflare' ) );
@@ -402,6 +409,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			'auth_type'                => 'global',
 			'check_interval'           => 15,
 			'selected_records'         => array(),
+			'selected_records_meta'    => array(),  // Nombre, tipo y contenido de cada registro seleccionado: permite localizarlo si Cloudflare le cambia el id.
 			'dns_records_cache'        => array(),
 			'dns_cache_last_sync'      => '',
 			'last_check'               => '',
@@ -416,6 +424,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			'bypass_blocked_ips'       => array(),
 			'bypass_check_cooldown'    => 60,
 			'bypass_last_change'       => 0,
+			'proxy_status'             => array(),  // Último estado solicitado y confirmado por Cloudflare; ver normalize_proxy_status().
 			'force_proxy_off_override' => 0,  // NUEVO: Override para forzar OFF cuando General=SI.
 			'stale_threshold_hours'    => 6,  // Ignorar estados "bloqueado" cuyo último stateChange sea más antiguo que N horas.
 			'min_isps_blocked'         => 2,  // Número mínimo de ISPs distintos con IPs bloqueadas para activar general_blocked.
@@ -633,10 +642,11 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	/**
 	 * Read and return log entries sorted by date, most recent first.
 	 *
-	 * @param int $limit Maximum number of entries to return.
+	 * @param int  $limit        Maximum number of entries to return.
+	 * @param bool $only_changes Whether to return only proxy changes and failures.
 	 * @return array Log entry arrays.
 	 */
-	private function read_log_entries( $limit = 200 ) {
+	private function read_log_entries( $limit = 200, $only_changes = false ) {
 		$path = $this->get_log_file_path();
 		if ( ! file_exists( $path ) || ! is_readable( $path ) ) {
 			return array();
@@ -655,7 +665,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 					'message' => $line,
 				);
 			}
-			$entries[] = $entry;
+			if ( ! $only_changes || $this->is_change_entry( $entry ) ) {
+				$entries[] = $entry;
+			}
 		}
 		usort(
 			$entries,
@@ -747,6 +759,62 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	}
 
 	/**
+	 * Normalize the identity data kept for each selected DNS record.
+	 *
+	 * @param mixed $meta_in Raw map of record ID to identity data.
+	 * @return array Map of record ID to name, type, content and previous ID.
+	 */
+	private function normalize_selected_meta( $meta_in ) {
+		$out = array();
+		foreach ( is_array( $meta_in ) ? $meta_in : array() as $id => $m ) {
+			if ( ! is_array( $m ) || empty( $m['name'] ) || empty( $m['type'] ) ) {
+				continue;
+			}
+			$out[ $id ] = array(
+				'name'    => sanitize_text_field( (string) $m['name'] ),
+				'type'    => strtoupper( sanitize_text_field( (string) $m['type'] ) ),
+				'content' => sanitize_text_field( (string) ( $m['content'] ?? '' ) ),
+				'prev_id' => sanitize_text_field( (string) ( $m['prev_id'] ?? '' ) ),
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Normalize the last requested/confirmed proxy status.
+	 *
+	 * @param mixed $status_in Raw status.
+	 * @return array Normalized status.
+	 */
+	private function normalize_proxy_status( $status_in ) {
+		$in     = is_array( $status_in ) ? $status_in : array();
+		$failed = array();
+		foreach ( isset( $in['failed'] ) && is_array( $in['failed'] ) ? $in['failed'] : array() as $f ) {
+			if ( is_array( $f ) ) {
+				$failed[] = array(
+					'id'    => sanitize_text_field( (string) ( $f['id'] ?? '' ) ),
+					'name'  => sanitize_text_field( (string) ( $f['name'] ?? '' ) ),
+					'type'  => sanitize_text_field( (string) ( $f['type'] ?? '' ) ),
+					'error' => sanitize_text_field( (string) ( $f['error'] ?? '' ) ),
+				);
+			}
+		}
+		$requested = (string) ( $in['requested'] ?? '' );
+		return array(
+			'requested' => in_array( $requested, array( 'ON', 'OFF' ), true ) ? $requested : '',
+			'time'      => sanitize_text_field( (string) ( $in['time'] ?? '' ) ),
+			'total'     => intval( $in['total'] ?? 0 ),
+			'confirmed' => intval( $in['confirmed'] ?? 0 ),
+			'failed'    => $failed,
+			'signature' => sanitize_text_field( (string) ( $in['signature'] ?? '' ) ),
+			'count'     => intval( $in['count'] ?? 0 ),
+			'alert'     => empty( $in['alert'] ) ? 0 : 1,
+			'notified'  => empty( $in['notified'] ) ? 0 : 1,
+			'awaiting'  => empty( $in['awaiting'] ) ? 0 : 1,
+		);
+	}
+
+	/**
 	 * Normalize and migrate plugin settings, filling missing defaults.
 	 *
 	 * @param mixed $opt_in Raw settings from the database.
@@ -792,6 +860,16 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		if ( $norm_cache !== $opt['dns_records_cache'] ) {
 			$opt['dns_records_cache'] = $norm_cache;
 			$changed                  = true; }
+
+		$norm_meta = $this->normalize_selected_meta( $opt['selected_records_meta'] );
+		if ( $norm_meta !== $opt['selected_records_meta'] ) {
+			$opt['selected_records_meta'] = $norm_meta;
+			$changed                      = true; }
+
+		$norm_status = $this->normalize_proxy_status( $opt['proxy_status'] );
+		if ( $norm_status !== $opt['proxy_status'] ) {
+			$opt['proxy_status'] = $norm_status;
+			$changed             = true; }
 
 		foreach ( array( 'last_status_general', 'last_status_domain' ) as $k ) {
 			$v = strtoupper( (string) $opt[ $k ] );
@@ -919,9 +997,18 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 		$opt = $this->get_settings();
 		if ( ! empty( $opt['selected_records'] ) ) {
-			foreach ( $opt['selected_records'] as $rid ) {
-				$this->update_record_proxy_status( $rid, true ); }
-			$this->log( 'Desactivado: Proxy restaurado (ON) en registros seleccionados.' );
+			$result = $this->apply_proxy_state( true );
+			$this->log( 'Desactivado: Proxy ON confirmado en ' . $result['confirmed'] . ' de ' . $result['total'] . ' registros seleccionados.' );
+			if ( $result['failed'] > 0 ) {
+				$this->log_event(
+					'incidencia',
+					'Plugin desactivado sin poder restaurar el proxy en todos los registros',
+					array(
+						'fallidos' => $result['failed'],
+						'detalle'  => $this->describe_proxy_rows( $result['rows'], true ),
+					)
+				);
+			}
 		}
 	}
 
@@ -962,7 +1049,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 
 		// Registrar script handle para asociar inline scripts.
-		wp_register_script( 'cfbcolorvivo-admin', false, array(), '2.0.3', true );
+		wp_register_script( 'cfbcolorvivo-admin', false, array(), '2.1.0', true );
 		wp_enqueue_script( 'cfbcolorvivo-admin' );
 
 		// Pasar datos al JavaScript.
@@ -977,7 +1064,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		);
 
 		// Estilos de la interfaz de administración.
-		wp_register_style( 'cfbcolorvivo-admin', false, array(), '2.0.3' );
+		wp_register_style( 'cfbcolorvivo-admin', false, array(), '2.1.0' );
 		wp_enqueue_style( 'cfbcolorvivo-admin' );
 		wp_add_inline_style( 'cfbcolorvivo-admin', $this->get_admin_css() );
 
@@ -1013,6 +1100,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		.cfbcolorvivo-pill.is-na{background:#f0f0f1;color:#787c82}
 		.cfbcolorvivo-tag{display:inline-block;padding:0 6px;border-radius:9px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;vertical-align:middle}
 		.cfbcolorvivo-tag.is-site{background:#2271b1;color:#fff}
+		.cfbcolorvivo-tag.is-missing{background:#b32d2e;color:#fff}
 		.cfbcolorvivo-tag.is-muted{background:#f0f0f1;color:#787c82}
 		.cfbcolorvivo-count{margin:8px 0 0;color:#50575e}
 		.cfbcolorvivo-count #cfbcolorvivo-sel-count{font-weight:700;color:#1d2327}
@@ -1148,6 +1236,8 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
                         if(dd) dd.textContent = (d.domain==='SÍ')?'SI':'NO';
                         if(i) i.textContent = (d.ips && d.ips.length) ? d.ips.join(', ') : '—';
                         if(l) l.textContent = d.last_update || '—';
+                        var p=document.getElementById('cfbcolorvivo-summary-proxy');
+                        if(p) p.textContent = d.proxy || '—';
                     }
                     if (typeof callback === 'function') callback(res);
                 });
@@ -1237,6 +1327,8 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
                             println('General (bloqueos IPs): '+(d.general||'—'));
                             println('Dominio bloqueado: '+(d.domain||'—'));
                             println('Última actualización (JSON de IPs): '+(d.last_update||'—'));
+                            println('Proxy: '+(d.proxy||'—'));
+                            refreshTable(d.html || '');
                             refreshSummary();
                         } else {
                             if (res.data && res.data.raw) println(String(res.data.raw).substring(0,1000));
@@ -1460,6 +1552,10 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$raw_selected             = array_key_exists( 'selected_records', $input ) ? $input['selected_records'] : ( $existing['selected_records'] ?? array() );
 		$san['selected_records']  = is_array( $raw_selected ) ? array_map( 'sanitize_text_field', $raw_selected ) : array();
 
+		// normalize_settings() valida la estructura de estos dos más abajo.
+		$san['selected_records_meta'] = array_key_exists( 'selected_records_meta', $input ) ? $input['selected_records_meta'] : ( $existing['selected_records_meta'] ?? array() );
+		$san['proxy_status']          = array_key_exists( 'proxy_status', $input ) ? $input['proxy_status'] : ( $existing['proxy_status'] ?? array() );
+
 		// Estado persistente.
 		$san['dns_cache_last_sync'] = array_key_exists( 'dns_cache_last_sync', $input ) ? sanitize_text_field( $input['dns_cache_last_sync'] ) : ( $existing['dns_cache_last_sync'] ?? '' );
 		$san['last_check']          = array_key_exists( 'last_check', $input ) ? sanitize_text_field( $input['last_check'] ) : ( $existing['last_check'] ?? '' );
@@ -1652,15 +1748,68 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		echo '</div>';
 	}
 
+	/**
+	 * Tell whether a log entry records a proxy change, a recovered ID or a new failure.
+	 *
+	 * @param array $entry Decoded log entry.
+	 * @return bool
+	 */
+	private function is_change_entry( array $entry ) {
+		$c = isset( $entry['context'] ) && is_array( $entry['context'] ) ? $entry['context'] : array();
+		if ( in_array( $entry['type'] ?? '', array( 'recuperacion', 'incidencia' ), true ) || 0 === strpos( (string) ( $entry['message'] ?? '' ), 'Forzar Proxy' ) ) {
+			return true;
+		}
+		if ( ! empty( $c['actualizados'] ) || ( ! empty( $c['fallidos'] ) && empty( $c['fallo_repetido'] ) ) ) {
+			return true;
+		}
+		// Entradas anteriores a la 2.1.0, sin contadores.
+		return ! isset( $c['actualizados'] ) && 0 === strpos( (string) ( $c['cambios'] ?? '' ), 'Se aplicaron' );
+	}
+
+	/**
+	 * Print the context of a change entry as readable text.
+	 *
+	 * @param array $context Entry context.
+	 */
+	private function echo_change_context( array $context ) {
+		$detail = isset( $context['detalle'] ) && is_array( $context['detalle'] ) ? $context['detalle'] : array();
+		unset( $context['detalle'] );
+		$lines = array();
+		foreach ( array( 'accion', 'motivo', 'cambios', 'usuario', 'ok', 'errores' ) as $k ) {
+			if ( isset( $context[ $k ] ) && is_scalar( $context[ $k ] ) ) {
+				$lines[] = $k . ': ' . $context[ $k ];
+			}
+		}
+		foreach ( $detail as $row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$parts = array( trim( ( $row['tipo'] ?? '' ) . ' ' . ( ! empty( $row['name'] ) ? $row['name'] : ( $row['id'] ?? '' ) ) ) );
+			// nuevo_estado: entradas anteriores a la 2.1.0. Su estado_resultante era el previo al cambio, así que no se muestra.
+			foreach ( array( 'accion', 'nuevo_estado', 'estado_anterior', 'estado_solicitado', 'estado_confirmado', 'intentos', 'error', 'id_anterior', 'id_nuevo' ) as $k ) {
+				if ( isset( $row[ $k ] ) && is_scalar( $row[ $k ] ) ) {
+					$parts[] = str_replace( '_', ' ', $k ) . ': ' . $row[ $k ];
+				}
+			}
+			$lines[] = '• ' . implode( ' · ', $parts );
+		}
+		foreach ( $lines as $line ) {
+			echo '<div>' . esc_html( $line ) . '</div>';
+		}
+	}
+
 	/** Render the logs viewer page. */
 	public function render_logs_page() {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only view filter.
+		$only_changes = ! ( isset( $_GET['view'] ) && 'all' === sanitize_key( wp_unslash( $_GET['view'] ) ) );
+		$limit        = $only_changes ? 1000 : 250;
 		$s       = $this->get_settings();
 		$path    = $this->get_log_file_path();
 		$enabled = ! empty( $s['logging_enabled'] );
-		$entries = $enabled ? $this->read_log_entries( 250 ) : array();
+		$entries = $enabled ? $this->read_log_entries( $limit, $only_changes ) : array();
 		echo '<div class="wrap"><h1>ES Football Bypass — Logs</h1>';
 		echo '<p>Archivo: <code>' . esc_html( $path ) . '</code></p>';
 		echo '<p>Estado: <strong>' . esc_html( $enabled ? __( 'Active', 'es-football-bypass-for-cloudflare' ) : __( 'Disabled', 'es-football-bypass-for-cloudflare' ) ) . '</strong>. ';
@@ -1669,8 +1818,16 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		if ( ! $enabled ) {
 			echo '<div class="notice notice-warning"><p>' . esc_html__( 'Logging is disabled. Enable it in the Settings tab.', 'es-football-bypass-for-cloudflare' ) . '</p></div>';
 		}
+		if ( $enabled ) {
+			$base = admin_url( 'admin.php?page=cfbcolorvivo-logs' );
+			echo '<ul class="subsubsub" style="float:none;">';
+			echo '<li><a href="' . esc_url( $base ) . '"' . ( $only_changes ? ' class="current" aria-current="page"' : '' ) . '>' . esc_html__( 'Changes and failures', 'es-football-bypass-for-cloudflare' ) . '</a> | </li>';
+			echo '<li><a href="' . esc_url( add_query_arg( 'view', 'all', $base ) ) . '"' . ( $only_changes ? '' : ' class="current" aria-current="page"' ) . '>' . esc_html__( 'All events', 'es-football-bypass-for-cloudflare' ) . '</a></li></ul>';
+		}
 		if ( $enabled && empty( $entries ) ) {
-			if ( ! file_exists( $path ) ) {
+			if ( $only_changes && file_exists( $path ) ) {
+				echo '<p>' . esc_html__( 'No proxy changes or failures recorded in the retention period.', 'es-football-bypass-for-cloudflare' ) . '</p>';
+			} elseif ( ! file_exists( $path ) ) {
 				echo '<p>' . esc_html__( 'No events recorded yet.', 'es-football-bypass-for-cloudflare' ) . '</p>';
 			} else {
 				echo '<p>' . esc_html__( 'The log file exists but contains no recent events.', 'es-football-bypass-for-cloudflare' ) . '</p>';
@@ -1685,14 +1842,19 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				echo '<td>' . esc_html( $entry['type'] ?? 'info' ) . '</td>';
 				echo '<td>' . esc_html( $entry['message'] ?? '' ) . '</td>';
 				echo '<td>';
-				if ( ! empty( $entry['context'] ) && is_array( $entry['context'] ) ) {
+				if ( $only_changes ) {
+					$this->echo_change_context( (array) ( $entry['context'] ?? array() ) );
+				} elseif ( ! empty( $entry['context'] ) && is_array( $entry['context'] ) ) {
 					echo esc_html( wp_json_encode( $entry['context'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
 				}
 				echo '</td>';
 				echo '</tr>';
 			}
 			echo '</tbody></table>';
-			echo '<p style="margin-top:10px;font-size:12px;color:#666">' . esc_html__( 'Showing the 250 most recent events.', 'es-football-bypass-for-cloudflare' ) . '</p>';
+			echo '<p style="margin-top:10px;font-size:12px;color:#666">' . esc_html(
+				/* translators: %d is the maximum number of events shown. */
+				sprintf( __( 'Showing up to %d events, most recent first.', 'es-football-bypass-for-cloudflare' ), $limit )
+			) . '</p>';
 		}
 		$plugin_data = get_plugin_data( CFBCOLORVIVO_PLUGIN_FILE );
 		echo '<p style="text-align:right;color:#999;font-size:12px;margin-top:20px;">' . esc_html( 'Version ' . $plugin_data['Version'] ) . '</p>';
@@ -1815,6 +1977,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$checked = ! empty( $s['email_notifications'] ) ? 'checked' : '';
 		echo '<label><input type="checkbox" name="' . esc_attr( $this->option_name ) . '[email_notifications]" value="1" ' . esc_attr( $checked ) . '> ' . esc_html__( 'Send an email when the bypass turns on or off automatically', 'es-football-bypass-for-cloudflare' ) . '</label>';
 		echo '<p class="description">' . esc_html__( 'Emails are sent only on actual state changes from the cron (not on manual override). A 2-minute throttle prevents bursts if the feed oscillates.', 'es-football-bypass-for-cloudflare' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'You also get one alert when Cloudflare does not confirm a change after a second attempt. The usual email is sent only once every record is confirmed.', 'es-football-bypass-for-cloudflare' ) . '</p>';
 	}
 
 	/** Render the notifications recipient email field. */
@@ -1922,7 +2085,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 		$calc       = $this->compute_statuses_from_json();
 		$is_blocked = ( 'SÍ' === ( $calc['general'] ?? 'NO' ) );
-		$last_upd   = ! empty( $calc['last_update'] ) ? $calc['last_update'] : '—';
+		$last_upd   = $this->format_feed_time( $calc['last_update'] ?? '' );
 		$isps       = isset( $calc['isps_blocked'] ) && is_array( $calc['isps_blocked'] ) ? $calc['isps_blocked'] : array();
 
 		$label     = $is_blocked ? esc_html__( 'YES', 'es-football-bypass-for-cloudflare' ) : esc_html__( 'NO', 'es-football-bypass-for-cloudflare' );
@@ -1997,18 +2160,16 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 		if ( $can_sync ) {
 			set_transient( 'cfbcolorvivo_oppage_dns_throttle', 1, $dns_throttle );
-			$records = $this->fetch_dns_records( array( 'A', 'AAAA', 'CNAME' ), $sync_trace );
-			if ( ! empty( $records ) ) {
-				$this->persist_dns_cache( $records );
+			if ( $this->refresh_dns_cache( $sync_trace ) ) {
+				$s = $this->get_settings();
 				$this->log_event(
 					'manual',
 					'Vista Operación: caché DNS sincronizada',
 					array(
 						'usuario'   => $this->current_user_label(),
-						'registros' => count( $records ),
+						'registros' => count( $s['dns_records_cache'] ),
 					)
 				);
-				$s = $this->get_settings();
 			} elseif ( ! empty( $sync_trace ) ) {
 				$this->log_event(
 					'manual',
@@ -2054,7 +2215,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		echo '<p class="description">Marca solo los registros cuyo proxy debe conmutar el plugin durante los bloqueos y pulsa <strong>Guardar selección</strong>. ';
 		echo 'Los registros que dejes sin marcar no se tocan nunca. Si solo quieres gestionar los <code>A</code>, usa el botón <em>Solo A</em>.</p>';
 		echo '<div id="cfbcolorvivo-dns-list">';
-		if ( empty( $cache ) ) {
+		if ( empty( $cache ) && empty( $sel ) ) {
 			echo '<p>No hay registros en caché. Pulsa "Recargar desde Cloudflare".</p>';
 		} else {
 			$this->echo_dns_table( $cache, $sel );
@@ -2100,11 +2261,12 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$general_si_no = ( 'SÍ' === $calc['general'] ) ? 'SI' : 'NO';
 		$domain_si_no  = ( 'SÍ' === $calc['domain'] ) ? 'SI' : 'NO';
 		$ips_str       = ! empty( $calc['domain_ips'] ) ? esc_html( implode( ', ', $calc['domain_ips'] ) ) : '—';
-		$last_update   = $calc['last_update'] ? $calc['last_update'] : '—';
+		$last_update   = $this->format_feed_time( $calc['last_update'] );
 
 		echo '<div class="cfbcolorvivo-summary" style="margin-top:10px">';
 		echo '<p><strong>Hay bloqueos en algunas IPs ahora:</strong> <span id="cfbcolorvivo-summary-general">' . esc_html( $general_si_no ) . '</span></p>';
 		echo '<p><strong>¿Está este dominio ' . esc_html( $domain ) . ' bloqueado?</strong> <span id="cfbcolorvivo-summary-domain">' . esc_html( $domain_si_no ) . '</span> (IPs: <span id="cfbcolorvivo-summary-ips">' . esc_html( $ips_str ) . '</span> <a href="#" id="cfbcolorvivo-refresh-ips" class="button-link">Actualizar IPs</a>)</p>';
+		echo '<p><strong>Proxy en Cloudflare (última comprobación automática):</strong> <span id="cfbcolorvivo-summary-proxy">' . esc_html( $this->proxy_status_text() ) . '</span></p>';
 		echo '<p><strong>Última actualización (JSON de IPs):</strong> <span id="cfbcolorvivo-summary-lastupdate">' . esc_html( $last_update ) . '</span></p>';
 		echo '</div>';
 
@@ -2180,8 +2342,9 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	private function echo_dns_table( $records, $selected ) {
 		$selected  = (array) $selected;
 		$domain    = $this->get_site_domain();
-		$total     = count( $records );
-		$sel_count = 0;
+		$lost      = count( array_diff( $selected, array_column( $records, 'id' ) ) );
+		$total     = count( $records ) + $lost;
+		$sel_count = $lost;
 		$types     = array();
 		foreach ( $records as $r ) {
 			if ( in_array( $r['id'] ?? '', $selected, true ) ) {
@@ -2224,6 +2387,18 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		echo '<th class="check-column"><input type="checkbox" id="cfbcolorvivo-check-all" title="Marcar o desmarcar todos los registros visibles"></th>';
 		echo '<th>Nombre</th><th>Tipo</th><th>Contenido</th><th>Proxied</th><th>TTL</th>';
 		echo '</tr></thead><tbody>';
+		// Seleccionados que Cloudflare ya no tiene: se enseñan para que se puedan desmarcar o sustituir.
+		$meta = $this->get_settings()['selected_records_meta'];
+		foreach ( array_diff( $selected, array_column( $records, 'id' ) ) as $id ) {
+			$cb_id = 'cfbcolorvivo-rec-' . md5( $id );
+			$type  = $meta[ $id ]['type'] ?? '';
+			echo '<tr class="cfbcolorvivo-row is-selected" data-cfb-type="' . esc_attr( $type ) . '">';
+			echo '<td class="check-column"><input type="checkbox" id="' . esc_attr( $cb_id ) . '" name="' . esc_attr( $this->option_name ) . '[selected_records][]" value="' . esc_attr( $id ) . '" checked></td>';
+			echo '<td><label for="' . esc_attr( $cb_id ) . '"><strong>' . esc_html( $meta[ $id ]['name'] ?? $id ) . '</strong></label> <span class="cfbcolorvivo-tag is-missing">no encontrado en Cloudflare</span></td>';
+			echo '<td><code>' . esc_html( '' !== $type ? $type : '?' ) . '</code></td>';
+			echo '<td class="cfbcolorvivo-content">' . esc_html( $meta[ $id ]['content'] ?? '' ) . '</td>';
+			echo '<td><span class="cfbcolorvivo-pill is-na">&mdash;</span></td><td>&mdash;</td></tr>';
+		}
 		foreach ( $records as $r ) {
 			$id      = $r['id'] ?? '';
 			$name    = $r['name'] ?? '';
@@ -2435,9 +2610,11 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	 *
 	 * @param array      $allowed_types DNS record types to include.
 	 * @param array|null $trace         Optional trace log array, passed by reference.
+	 * @param bool       $complete      Set to true only when every page was read without errors.
 	 * @return array Fetched DNS record arrays.
 	 */
-	private function fetch_dns_records( array $allowed_types = array( 'A', 'AAAA', 'CNAME' ), &$trace = null ) {
+	private function fetch_dns_records( array $allowed_types = array( 'A', 'AAAA', 'CNAME' ), &$trace = null, &$complete = false ) {
+		$complete = false;
 		$s = $this->get_settings();
 		if ( empty( $s['cloudflare_api_key'] ) || empty( $s['cloudflare_zone_id'] ) ) {
 			$this->trace( $trace, 'CF API DNS: falta API key o Zone ID.' );
@@ -2504,155 +2681,418 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 					'name'    => (string) ( $rr['name'] ?? '' ),
 					'type'    => $t,
 					'content' => (string) ( $rr['content'] ?? '' ),
-					'proxied' => array_key_exists( 'proxied', $rr ) ? (bool) $rr['proxied'] : null,
+					// null = Cloudflare no puede pasar este registro por el proxy (p. ej. una IP privada).
+					'proxied' => ( array_key_exists( 'proxied', $rr ) && ( ! isset( $rr['proxiable'] ) || $rr['proxiable'] ) ) ? (bool) $rr['proxied'] : null,
 					'ttl'     => intval( $rr['ttl'] ?? 1 ),
 				);
 			}
 			$this->trace( $trace, 'Pagina ' . $page . ' leida. Acumulados=' . count( $accum ) );
 			++$page;
-		} while ( $page <= $total_pages && $page <= $max_pages );
+			$complete = $page > $total_pages;
+		} while ( ! $complete && $page <= $max_pages );
 
 		return $accum;
 	}
 
 	/**
-	 * Update the proxy status of a single DNS record via the Cloudflare API.
+	 * Ask Cloudflare to change the proxy flag of one DNS record.
 	 *
-	 * @param string $record_id  Cloudflare DNS record ID.
-	 * @param bool   $proxied_on Whether to enable proxy (true) or DNS only (false).
-	 * @param bool   $detailed   Whether to return detailed result array.
-	 * @return bool|array True/false on success/failure, or detailed array.
+	 * PATCH and not PUT: PUT overwrites the whole record, so comments, tags or a content
+	 * changed since the last read could be lost.
+	 *
+	 * @param string $record_id Cloudflare DNS record ID.
+	 * @param bool   $proxied   True for Proxied (CDN), false for DNS Only.
+	 * @return array {
+	 *     @type bool|null $proxied State reported by Cloudflare, null when unknown.
+	 *     @type string    $error   Error message, empty on success.
+	 * }
 	 */
-	private function update_record_proxy_status( $record_id, $proxied_on, $detailed = false ) {
-		$s = $this->get_settings();
-		if ( empty( $s['cloudflare_api_key'] ) || empty( $s['cloudflare_zone_id'] ) ) {
-			return $detailed ? array(
-				'success' => false,
-				'error'   => 'Falta API key o Zone ID',
-			) : false;
+	private function send_proxy_change( $record_id, $proxied ) {
+		$s       = $this->get_settings();
+		$payload = array( 'proxied' => (bool) $proxied );
+		if ( $proxied ) {
+			$payload['ttl'] = 1; // Los registros con proxy solo admiten TTL automático.
 		}
-		if ( 'global' === $s['auth_type'] && empty( $s['cloudflare_email'] ) ) {
-			return $detailed ? array(
-				'success' => false,
-				'error'   => 'Falta email para Global API Key',
-			) : false;
-		}
-
-		if ( empty( $s['dns_records_cache'] ) ) {
-			$this->persist_dns_cache( $this->fetch_dns_records() );
-			$s = $this->get_settings(); }
-		$existing = null;
-		foreach ( (array) $s['dns_records_cache'] as $r ) {
-			if ( ! empty( $r['id'] ) && $r['id'] === $record_id ) {
-				$existing = $r;
-				break; }
-		}
-		if ( ! $existing ) {
-			$this->persist_dns_cache( $this->fetch_dns_records() );
-			$s = $this->get_settings();
-			foreach ( (array) $s['dns_records_cache'] as $r ) {
-				if ( ! empty( $r['id'] ) && $r['id'] === $record_id ) {
-					$existing = $r;
-					break; }
-			}
-			if ( ! $existing ) {
-				return $detailed ? array(
-					'success' => false,
-					'error'   => 'Registro no encontrado en caché tras refresco',
-				) : false;
-			}
-		}
-
-		$type = strtoupper( $existing['type'] ?? '' );
-		if ( ! in_array( $type, array( 'A', 'AAAA', 'CNAME' ), true ) ) {
-			return $detailed ? array(
-				'success' => false,
-				'error'   => "Tipo $type no admite Proxy",
-				'record'  => $existing,
-			) : false;
-		}
-		if ( array_key_exists( 'proxied', $existing ) && (bool) $existing['proxied'] === (bool) $proxied_on ) {
-			return $detailed ? array(
-				'success' => true,
-				'skipped' => true,
-				'record'  => $existing,
-			) : true;
-		}
-
-		$headers = $this->api_headers( $s );
-		$url     = 'https://api.cloudflare.com/client/v4/zones/' . rawurlencode( $s['cloudflare_zone_id'] ) . '/dns_records/' . rawurlencode( $record_id );
-		$ttl     = intval( $existing['ttl'] ?? 1 );
-		if ( $proxied_on ) {
-			$ttl = 1;
-		}
-		$payload = array(
-			'type'    => $type ? $type : 'A',
-			'name'    => $existing['name'] ?? '',
-			'content' => $existing['content'] ?? '',
-			'ttl'     => $ttl,
-			'proxied' => (bool) $proxied_on,
-		);
-
 		$r = wp_remote_request(
-			$url,
+			'https://api.cloudflare.com/client/v4/zones/' . rawurlencode( $s['cloudflare_zone_id'] ) . '/dns_records/' . rawurlencode( $record_id ),
 			array(
-				'method'  => 'PUT',
-				'headers' => $headers,
+				'method'  => 'PATCH',
+				'headers' => $this->api_headers( $s ),
 				'timeout' => 30,
 				'body'    => wp_json_encode( $payload ),
 			)
 		);
 		if ( is_wp_error( $r ) ) {
-			return $detailed ? array(
-				'success' => false,
+			return array(
+				'proxied' => null,
 				'error'   => $r->get_error_message(),
-				'record'  => $existing,
-			) : false;
+			);
 		}
 
-		$code = wp_remote_retrieve_response_code( $r );
-		$body = wp_remote_retrieve_body( $r );
-		$json = json_decode( $body, true );
+		$code = (int) wp_remote_retrieve_response_code( $r );
+		$json = json_decode( wp_remote_retrieve_body( $r ), true );
 		if ( 200 !== $code || ! is_array( $json ) || empty( $json['success'] ) ) {
-			$err = 'Error Cloudflare';
+			$err = 'Error Cloudflare (HTTP ' . $code . ')';
 			if ( is_array( $json ) && ! empty( $json['errors'][0]['message'] ) ) {
 				$err .= ': ' . $json['errors'][0]['message'];
-			} elseif ( 200 !== $code ) {
-				$err .= ' (HTTP ' . $code . ')';
 			}
-			return $detailed ? array(
-				'success'  => false,
-				'error'    => $err,
-				'record'   => $existing,
-				'response' => $json,
-			) : false;
+			return array(
+				'proxied' => null,
+				'error'   => $err,
+			);
+		}
+		return array(
+			'proxied' => isset( $json['result']['proxied'] ) ? (bool) $json['result']['proxied'] : null,
+			'error'   => '',
+		);
+	}
+
+	/**
+	 * Put every selected record in the requested proxy state and confirm it with Cloudflare.
+	 *
+	 * Reads the zone, sends the changes that are needed and reads the zone again. Whatever
+	 * is not confirmed gets a second attempt. Shared by cron, manual actions and abilities.
+	 *
+	 * @param bool       $proxied True for Proxied (CDN), false for DNS Only.
+	 * @param array|null $trace   Optional trace log array, passed by reference.
+	 * @return array {
+	 *     @type bool  $read_ok   Whether the zone could be read.
+	 *     @type int   $total     Selected records.
+	 *     @type int   $confirmed Records confirmed in the requested state.
+	 *     @type int   $updated   Records changed and confirmed.
+	 *     @type int   $skipped   Records that needed no change or cannot be proxied.
+	 *     @type int   $failed    Records missing or not confirmed.
+	 *     @type array $rows      One row per record: id, name, type, before, requested, confirmed, status, attempts, error, pending.
+	 * }
+	 */
+	private function apply_proxy_state( $proxied, &$trace = null ) {
+		$proxied = (bool) $proxied;
+		$read_ok = $this->refresh_dns_cache( $trace );
+		if ( ! $read_ok ) {
+			$this->wait_before_retry();
+			$read_ok = $this->refresh_dns_cache( $trace );
 		}
 
-		foreach ( $s['dns_records_cache'] as &$rr ) {
-			if ( ! empty( $rr['id'] ) && $rr['id'] === $record_id ) {
-				$rr['proxied'] = (bool) $proxied_on;
-				break; }
+		// La selección se lee después de refrescar: el refresco puede haber actualizado ids.
+		$s       = $this->get_settings();
+		$records = array_column( $s['dns_records_cache'], null, 'id' );
+		$rows    = array();
+		foreach ( $s['selected_records'] as $id ) {
+			$known       = $records[ $id ] ?? ( $s['selected_records_meta'][ $id ] ?? array() );
+			$before      = $records[ $id ]['proxied'] ?? null;
+			$rows[ $id ] = array(
+				'id'        => $id,
+				'name'      => $known['name'] ?? '',
+				'type'      => $known['type'] ?? '',
+				'before'    => $before,
+				'requested' => $proxied,
+				'confirmed' => $read_ok ? $before : null,
+				'status'    => 'unchanged',
+				'attempts'  => 0,
+				'error'     => '',
+				// Un registro que no admite proxy (null en caché) no tiene ningún cambio pendiente.
+				'pending'   => isset( $records[ $id ] ) ? ( null !== $before && $before !== $proxied ) : true,
+			);
+			if ( ! $read_ok ) {
+				$rows[ $id ]['status'] = 'error';
+				$rows[ $id ]['error']  = 'No se pudieron leer los registros DNS de Cloudflare';
+			} elseif ( ! isset( $records[ $id ] ) ) {
+				$rows[ $id ]['status'] = 'not_found';
+				$rows[ $id ]['error']  = 'El registro ya no existe en Cloudflare con ese identificador';
+			} elseif ( null === $before ) {
+				$rows[ $id ]['status'] = 'not_proxiable';
+			} elseif ( $before !== $proxied ) {
+				$rows[ $id ]['status'] = 'error';
+			}
 		}
-		$this->persist_dns_cache( $s['dns_records_cache'] );
-		return $detailed ? array(
-			'success' => true,
-			'record'  => $existing,
-		) : true;
+
+		for ( $attempt = 1; $read_ok && $attempt <= self::PROXY_ATTEMPTS; $attempt++ ) {
+			$responses = array();
+			foreach ( $rows as $id => $row ) {
+				if ( 'error' === $row['status'] ) {
+					$responses[ $id ]        = $this->send_proxy_change( (string) $id, $proxied );
+					$rows[ $id ]['attempts'] = $attempt;
+				}
+			}
+			if ( ! $responses ) {
+				break;
+			}
+
+			$verified = $this->refresh_dns_cache( $trace );
+			$records  = array_column( $this->get_settings()['dns_records_cache'], null, 'id' );
+			$retry    = false;
+			foreach ( $responses as $id => $response ) {
+				// Sin segunda lectura vale el estado que devolvió la propia modificación.
+				$now                      = $verified ? ( $records[ $id ]['proxied'] ?? null ) : $response['proxied'];
+				$rows[ $id ]['confirmed'] = $now;
+				if ( $now === $proxied ) {
+					$rows[ $id ]['status'] = 'updated';
+					$rows[ $id ]['error']  = '';
+					if ( ! $verified ) {
+						$this->set_cached_proxied( (string) $id, $proxied );
+					}
+				} else {
+					$retry                = true;
+					$rows[ $id ]['error'] = '' !== $response['error'] ? $response['error'] : 'Cloudflare no confirma el cambio solicitado';
+				}
+			}
+			if ( ! $retry ) {
+				break;
+			}
+			if ( $attempt < self::PROXY_ATTEMPTS ) {
+				$this->wait_before_retry();
+			}
+		}
+
+		$count = array_count_values( array_column( $rows, 'status' ) );
+		return array(
+			'read_ok'   => $read_ok,
+			'total'     => count( $rows ),
+			'confirmed' => ( $count['updated'] ?? 0 ) + ( $count['unchanged'] ?? 0 ),
+			'updated'   => $count['updated'] ?? 0,
+			'skipped'   => ( $count['unchanged'] ?? 0 ) + ( $count['not_proxiable'] ?? 0 ),
+			'failed'    => ( $count['error'] ?? 0 ) + ( $count['not_found'] ?? 0 ),
+			'rows'      => array_values( $rows ),
+		);
+	}
+
+	/** Pause briefly before asking Cloudflare again. */
+	private function wait_before_retry() {
+		/**
+		 * Filters the pause before the second attempt against Cloudflare, in seconds.
+		 *
+		 * @param int $seconds Seconds to wait, 0 to disable.
+		 */
+		$seconds = (int) apply_filters( 'cfbcolorvivo_retry_delay_seconds', 2 );
+		if ( $seconds > 0 ) {
+			sleep( min( 10, $seconds ) );
+		}
+	}
+
+	/**
+	 * Describe a proxy state for logs and messages.
+	 *
+	 * @param bool|null $state Proxy state.
+	 * @return string ON, OFF or "desconocido".
+	 */
+	private function proxy_label( $state ) {
+		if ( null === $state ) {
+			return 'desconocido';
+		}
+		return $state ? 'ON' : 'OFF';
+	}
+
+	/**
+	 * Convert the rows of apply_proxy_state() into the detail stored in the log.
+	 *
+	 * @param array $rows        Rows from apply_proxy_state().
+	 * @param bool  $only_failed Whether to leave out the records that are fine.
+	 * @return array Log detail, one entry per record.
+	 */
+	private function describe_proxy_rows( array $rows, $only_failed = false ) {
+		$actions = array(
+			'updated'       => 'actualizado',
+			'unchanged'     => 'sin cambio',
+			'not_proxiable' => 'no admite proxy',
+			'not_found'     => 'registro no encontrado',
+			'error'         => 'error',
+		);
+		$out     = array();
+		foreach ( $rows as $row ) {
+			if ( $only_failed && '' === $row['error'] ) {
+				continue;
+			}
+			$info = array(
+				'id'                => $row['id'],
+				'name'              => $row['name'],
+				'tipo'              => $row['type'],
+				'accion'            => $actions[ $row['status'] ],
+				'estado_anterior'   => $this->proxy_label( $row['before'] ),
+				'estado_solicitado' => $this->proxy_label( $row['requested'] ),
+				'estado_confirmado' => $this->proxy_label( $row['confirmed'] ),
+			);
+			if ( $row['attempts'] > 0 ) {
+				$info['intentos'] = $row['attempts'];
+			}
+			if ( '' !== $row['error'] ) {
+				$info['error'] = $row['error'];
+			}
+			$out[] = $info;
+		}
+		return $out;
 	}
 
 	/* ================== Capa de caché ================== */
 
 	/**
-	 * Save DNS records to the persistent settings cache.
+	 * Read the zone and replace the DNS cache, only when the read was complete.
+	 *
+	 * A failed or partial read keeps the previous cache: it would look as if records had been deleted.
+	 *
+	 * @param array|null $trace Optional trace log array, passed by reference.
+	 * @return bool True when the cache now reflects Cloudflare.
+	 */
+	private function refresh_dns_cache( &$trace = null ) {
+		$complete = false;
+		$records  = $this->fetch_dns_records( array( 'A', 'AAAA', 'CNAME' ), $trace, $complete );
+		if ( $complete ) {
+			$this->persist_dns_cache( $records );
+		}
+		return $complete;
+	}
+
+	/**
+	 * Save a complete list of DNS records and follow the selected ones that changed ID.
 	 *
 	 * @param array $records DNS records to cache.
 	 */
 	private function persist_dns_cache( array $records ) {
 		$s                        = $this->get_settings();
-		$s['dns_records_cache']   = $records;
+		$old                      = $s['dns_records_cache'];
+		$s['dns_records_cache']   = $this->normalize_dns_cache( $records );
 		$s['dns_cache_last_sync'] = current_time( 'mysql' );
+		$recovered                = array();
+		$s                        = $this->sync_selected_records( $s, $old, $recovered );
 		$ok                       = $this->save_settings( $s );
 		$this->log( 'Persistencia cache DNS: ' . ( $ok ? 'OK' : 'SIN CAMBIOS' ) . ' (' . count( $records ) . ' registros).' );
+		if ( $recovered ) {
+			$this->log_event( 'recuperacion', 'Identificadores DNS actualizados automáticamente', array( 'detalle' => $recovered ) );
+		}
+	}
+
+	/**
+	 * Update the cached proxy flag of one record.
+	 *
+	 * @param string $record_id Cloudflare DNS record ID.
+	 * @param bool   $proxied   Confirmed proxy state.
+	 */
+	private function set_cached_proxied( $record_id, $proxied ) {
+		$s = $this->get_settings();
+		foreach ( $s['dns_records_cache'] as $i => $r ) {
+			if ( $r['id'] === $record_id ) {
+				$s['dns_records_cache'][ $i ]['proxied'] = (bool) $proxied;
+			}
+		}
+		$this->save_settings( $s );
+	}
+
+	/**
+	 * Keep the identity of the selected records and replace the IDs that no longer exist.
+	 *
+	 * Cloudflare gives a new ID to a record that is deleted and created again. The new one is
+	 * adopted only when a single record with the same name and type can be the replacement. A
+	 * record already known and left unselected is never adopted: the user chose not to manage it.
+	 *
+	 * @param array $s         Settings holding the current DNS cache and selection.
+	 * @param array $old_cache DNS records known before this read.
+	 * @param array $recovered Filled with the replaced IDs, passed by reference.
+	 * @return array Updated settings.
+	 */
+	private function sync_selected_records( array $s, array $old_cache, array &$recovered = array() ) {
+		$now      = array_column( $s['dns_records_cache'], null, 'id' );
+		$old      = array_column( $old_cache, null, 'id' );
+		$selected = array_values( array_unique( $s['selected_records'] ) );
+		$stored   = $s['selected_records_meta'];
+		$meta     = array();
+		$missing  = array();
+		foreach ( $selected as $id ) {
+			$source = $now[ $id ] ?? ( $old[ $id ] ?? ( $stored[ $id ] ?? null ) );
+			if ( $source ) {
+				$meta[ $id ] = array(
+					'name'    => $source['name'],
+					'type'    => $source['type'],
+					'content' => $source['content'],
+					'prev_id' => $stored[ $id ]['prev_id'] ?? '',
+				);
+				if ( ! isset( $now[ $id ] ) ) {
+					$missing[ $source['type'] . '|' . strtolower( $source['name'] ) ][] = $id;
+				}
+			}
+		}
+
+		$candidates = array();
+		foreach ( array_diff_key( $now, $old, array_flip( $selected ) ) as $r ) {
+			$candidates[ $r['type'] . '|' . strtolower( $r['name'] ) ][] = $r;
+		}
+
+		foreach ( $missing as $key => $ids ) {
+			$options = $candidates[ $key ] ?? array();
+			foreach ( $ids as $id ) {
+				$match = $options;
+				if ( count( $ids ) > 1 || count( $options ) > 1 ) {
+					// Varios registros con el mismo nombre y tipo: solo el contenido los distingue.
+					$match = array_values( wp_list_filter( $options, array( 'content' => $meta[ $id ]['content'] ) ) );
+				}
+				if ( 1 !== count( $match ) ) {
+					continue;
+				}
+				$new                = $match[0];
+				$pos                = array_search( $id, $selected, true );
+				$selected[ $pos ]   = $new['id'];
+				$meta[ $new['id'] ] = array(
+					'name'    => $new['name'],
+					'type'    => $new['type'],
+					'content' => $new['content'],
+					'prev_id' => $id,
+				);
+				unset( $meta[ $id ] );
+				$recovered[] = array(
+					'name'        => $new['name'],
+					'tipo'        => $new['type'],
+					'id_anterior' => $id,
+					'id_nuevo'    => $new['id'],
+				);
+			}
+		}
+
+		$s['selected_records']      = $selected;
+		$s['selected_records_meta'] = $meta;
+
+		// Un fallo sobre un registro que ya no se gestiona, o que se acaba de recuperar, deja de avisarse.
+		$failed = array();
+		foreach ( $s['proxy_status']['failed'] as $f ) {
+			if ( in_array( $f['id'], $selected, true ) ) {
+				$failed[] = $f;
+			}
+		}
+		if ( $failed !== $s['proxy_status']['failed'] ) {
+			$s['proxy_status']['failed'] = $failed;
+			$s['proxy_status']['total']  = $s['proxy_status']['confirmed'] + count( $failed );
+			$s['proxy_status']['alert']  = $failed ? $s['proxy_status']['alert'] : 0;
+		}
+		return $s;
+	}
+
+	/**
+	 * Clean a list of record IDs sent by the user against the known records.
+	 *
+	 * IDs already selected are kept even if Cloudflare no longer has them, so a missing record
+	 * is reported instead of silently dropped, and IDs replaced since the page was loaded are
+	 * translated to the new ones.
+	 *
+	 * @param array $wanted Requested record IDs.
+	 * @param array $s      Current settings.
+	 * @return array Valid record IDs.
+	 */
+	private function filter_selection( array $wanted, array $s ) {
+		$known = array_merge( array_column( $s['dns_records_cache'], 'id' ), $s['selected_records'] );
+		if ( empty( $s['dns_records_cache'] ) ) {
+			return $wanted;
+		}
+		$renamed = array();
+		foreach ( $s['selected_records_meta'] as $id => $m ) {
+			if ( '' !== $m['prev_id'] ) {
+				$renamed[ $m['prev_id'] ] = (string) $id;
+			}
+		}
+		$valid = array();
+		foreach ( $wanted as $id ) {
+			$id = ! in_array( $id, $known, true ) && isset( $renamed[ $id ] ) ? $renamed[ $id ] : $id;
+			if ( in_array( $id, $known, true ) ) {
+				$valid[] = $id;
+			}
+		}
+		return array_values( array_unique( $valid ) );
 	}
 
 	/* ================== Lógica automática por JSON ================== */
@@ -2706,63 +3146,62 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 		$desired_proxied = ! $should_disable;
 
-		$updated          = 0;
-		$detailed_results = array();
-		if ( ! empty( $settings['selected_records'] ) ) {
-			$this->persist_dns_cache( $this->fetch_dns_records() );
-			foreach ( $settings['selected_records'] as $rid ) {
-				$res = $this->update_record_proxy_status( $rid, $desired_proxied, true );
-				if ( is_array( $res ) && ! empty( $res['success'] ) ) {
-					if ( empty( $res['skipped'] ) ) {
-						++$updated;
-					}
-					$detailed_results[ $rid ] = $res;
-				}
-			}
-		}
-
-		if ( ! empty( $settings['selected_records'] ) ) {
-			// Los PUT no tocan la caché: la recargamos para que refleje el estado que acabamos de aplicar.
-			if ( $updated > 0 ) {
-				$after = $this->fetch_dns_records();
-				if ( ! empty( $after ) ) {
-					$this->persist_dns_cache( $after );
-				}
-			}
+		$has_records = ! empty( $settings['selected_records'] );
+		$result      = array(
+			'read_ok'   => true,
+			'total'     => 0,
+			'confirmed' => 0,
+			'updated'   => 0,
+			'skipped'   => 0,
+			'failed'    => 0,
+			'rows'      => array(),
+		);
+		if ( $has_records ) {
+			$result = $this->apply_proxy_state( $desired_proxied );
 			// $settings se leyó antes de refrescar la caché: guardarlo tal cual la sobrescribiría con datos viejos.
 			$settings = $this->get_settings();
 		}
+		$updated = $result['updated'];
 
 		$settings['last_check']          = $now_mysql;
 		$settings['last_status_general'] = ( 'SÍ' === $general ) ? 'SI' : 'NO';
 		$settings['last_status_domain']  = ( 'SÍ' === $domain ) ? 'SI' : 'NO';
 		$settings['last_update']         = $calc['last_update'] ?? $settings['last_update'];
 
-		if ( $should_disable ) {
-			if ( ! $prev_active ) {
-				$settings['bypass_last_change'] = $now_ts; }
-			$settings['bypass_active']      = 1;
-			$settings['bypass_blocked_ips'] = ! empty( $blocked_domain_ips ) ? $blocked_domain_ips : $stored_blocked;
+		// El bypass sigue lo que Cloudflare confirma, no lo que se le ha pedido.
+		if ( ! $has_records ) {
+			$new_active = false;
+		} elseif ( $should_disable ) {
+			$new_active = $prev_active || $result['confirmed'] > 0;
 		} else {
-			if ( $prev_active ) {
-				$settings['bypass_last_change'] = $now_ts; }
-			$settings['bypass_active']      = 0;
-			$settings['bypass_blocked_ips'] = array();
+			// Un registro borrado no puede volver a ON; uno con error sí, y se reintenta en la próxima comprobación.
+			$new_active = $prev_active && in_array( 'error', array_column( $result['rows'], 'status' ), true );
 		}
+		if ( $new_active !== $prev_active ) {
+			$settings['bypass_last_change'] = $now_ts;
+		}
+		$settings['bypass_active']      = $new_active ? 1 : 0;
+		$settings['bypass_blocked_ips'] = array();
+		if ( $new_active && $should_disable ) {
+			$settings['bypass_blocked_ips'] = ! empty( $blocked_domain_ips ) ? $blocked_domain_ips : $stored_blocked;
+		}
+
+		$transition   = $has_records && $new_active !== $prev_active;
+		$prev_status  = $settings['proxy_status'];
+		$proxy_status = $this->build_proxy_status( $result, $desired_proxied, $prev_status );
+		$was_awaiting = $prev_status['awaiting'] && $prev_status['requested'] === $proxy_status['requested'];
+		// Confirmación pendiente: hubo cambio de estado, pero no en todos los registros.
+		$proxy_status['awaiting'] = ( $result['failed'] > 0 && ( $transition || $was_awaiting ) ) ? 1 : 0;
+		$settings['proxy_status'] = $proxy_status;
 
 		$this->save_settings( $settings );
-		$this->log( "Auto-check: general={$settings['last_status_general']} domain={$settings['last_status_domain']} updated=$updated" );
+		$this->log( "Auto-check: general={$settings['last_status_general']} domain={$settings['last_status_domain']} updated=$updated failed={$result['failed']}" );
 
-		$new_active = ! empty( $settings['bypass_active'] );
-		if ( $new_active !== $prev_active ) {
-			$this->maybe_send_state_change_email( $new_active, $reason );
-		}
-
-		$changes = array();
-		if ( ! empty( $settings['selected_records'] ) ) {
-			foreach ( $settings['selected_records'] as $rid ) {
-				$changes[] = $this->summarize_record_change( $rid, $desired_proxied, $detailed_results[ $rid ] ?? null );
-			}
+		if ( $has_records && 0 === $result['failed'] && ( $transition || $was_awaiting ) ) {
+			$this->maybe_send_state_change_email( ! $desired_proxied, $reason );
+		} elseif ( $proxy_status['alert'] && ! $proxy_status['notified'] && $this->maybe_send_failure_email( $result, $desired_proxied ) ) {
+			$settings['proxy_status']['notified'] = 1;
+			$this->save_settings( $settings );
 		}
 
 		$log_context = array(
@@ -2774,7 +3213,12 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			'motivo'                     => $reason,
 			'bypass_ultima_modificacion' => $settings['bypass_last_change'] ?? 0,
 			'override_activado'          => ! empty( $settings['force_proxy_off_override'] ) ? 1 : 0,
+			'actualizados'               => $updated,
+			'fallidos'                   => $result['failed'],
 		);
+		if ( $result['failed'] > 0 && $proxy_status['count'] > 1 ) {
+			$log_context['fallo_repetido'] = $proxy_status['count'];
+		}
 		if ( $should_disable ) {
 			if ( 'domain_blocked' === $reason ) {
 				$log_context['accion'] = 'Proxy OFF (dominio bloqueado)';
@@ -2800,58 +3244,96 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		if ( ! empty( $still_waiting_ips ) ) {
 			$log_context['ips_pendientes'] = array_values( $still_waiting_ips );
 		}
-		if ( $updated > 0 ) {
-			$log_context['cambios'] = 'Se aplicaron ' . $updated . ' cambios de proxy.';
+		if ( ! $has_records ) {
+			$log_context['cambios'] = 'No hay registros DNS seleccionados: no se cambia nada en Cloudflare.';
+		} elseif ( $result['failed'] > 0 ) {
+			$log_context['cambios'] = 'Cloudflare confirma ' . $result['confirmed'] . ' de ' . $result['total'] . ' registros; ' . $result['failed'] . ' con incidencias.';
+		} elseif ( $updated > 0 ) {
+			$log_context['cambios'] = 'Se aplicaron y confirmaron ' . $updated . ' cambios de proxy.';
 		} else {
 			$log_context['cambios'] = 'Sin cambios; estado deseado ya aplicado.';
 		}
-		if ( ! empty( $changes ) ) {
-			$log_context['detalle'] = $changes;
+		if ( ! empty( $result['rows'] ) ) {
+			$log_context['detalle'] = $this->describe_proxy_rows( $result['rows'] );
 		}
 
 		$this->log_event( 'cron', 'Auto-check ejecutado', $log_context );
 	}
 
 	/**
-	 * Build a summary array describing the proxy change for a single record.
+	 * Build the stored proxy status from the result of an operation.
 	 *
-	 * @param string     $record_id       Cloudflare DNS record ID.
-	 * @param bool       $desired_proxied Desired proxy state.
-	 * @param array|null $result          Result from update_record_proxy_status.
-	 * @return array Summary of the change.
+	 * The same failure keeps its signature between checks, so it is alerted only once.
+	 *
+	 * @param array $result  Result from apply_proxy_state().
+	 * @param bool  $proxied Requested state.
+	 * @param array $prev    Previous stored status.
+	 * @return array Normalized status.
 	 */
-	private function summarize_record_change( $record_id, $desired_proxied, $result = null ) {
-		$s          = $this->get_settings();
-		$info       = array( 'id' => $record_id );
-		$record_data = null;
-		if ( is_array( $result ) && isset( $result['record'] ) ) {
-			$record_data     = $result['record'];
-			$info['accion'] = empty( $result['skipped'] ) ? 'actualizado' : 'sin cambio';
-			if ( ! empty( $result['error'] ) ) {
-				$info['accion'] = 'error';
-			}
-		}
-		if ( ! $record_data ) {
-			foreach ( (array) $s['dns_records_cache'] as $r ) {
-				if ( ! empty( $r['id'] ) && $r['id'] === $record_id ) {
-					$record_data = $r;
-					break;
+	private function build_proxy_status( array $result, $proxied, array $prev ) {
+		$status = array(
+			'requested' => $result['total'] > 0 ? $this->proxy_label( (bool) $proxied ) : '',
+			'time'      => current_time( 'mysql' ),
+			'total'     => $result['total'],
+			'confirmed' => $result['confirmed'],
+			'failed'    => array(),
+		);
+		if ( $result['failed'] > 0 ) {
+			$pending = false;
+			$ids     = array();
+			foreach ( $result['rows'] as $row ) {
+				if ( '' !== $row['error'] ) {
+					$status['failed'][] = $row;
+					$ids[]              = $row['id'];
+					$pending            = $pending || $row['pending'];
 				}
 			}
+			sort( $ids );
+			$status['signature'] = md5( $status['requested'] . '|' . implode( ',', $ids ) );
+			$same                = $status['signature'] === $prev['signature'];
+			$status['count']     = $same ? $prev['count'] + 1 : 1;
+			$status['notified']  = $same ? $prev['notified'] : 0;
+			// Si solo falla la lectura y no había nada que cambiar, puede ser un corte pasajero de la API.
+			$status['alert'] = ( $pending || $status['count'] >= self::READ_FAILURES_BEFORE_ALERT ) ? 1 : 0;
 		}
-		if ( $record_data ) {
-			$info['name']              = $record_data['name'] ?? '';
-			$info['tipo']              = $record_data['type'] ?? '';
-			$info['nuevo_estado']      = $desired_proxied ? 'ON' : 'OFF';
-			$current                   = isset( $record_data['proxied'] ) ? ( $record_data['proxied'] ? 'ON' : 'OFF' ) : 'desconocido';
-			$info['estado_resultante'] = $current;
-			if ( ! isset( $info['accion'] ) ) {
-				$info['accion'] = ( $current === $info['nuevo_estado'] ) ? 'sin cambio' : 'actualizado';
-			}
-		} else {
-			$info['accion'] = 'registro no encontrado';
+		return $this->normalize_proxy_status( $status );
+	}
+
+	/**
+	 * One-line summary of the requested and the confirmed proxy state.
+	 *
+	 * @return string Plain text summary.
+	 */
+	private function proxy_status_text() {
+		$p = $this->get_settings()['proxy_status'];
+		if ( '' === $p['requested'] ) {
+			return '—';
 		}
-		return $info;
+		$text = 'solicitado ' . $p['requested'] . ' · confirmado por Cloudflare en ' . $p['confirmed'] . ' de ' . $p['total'] . ' registros (' . $p['time'] . ')';
+		foreach ( $p['failed'] as $f ) {
+			$text .= ' · ' . trim( $f['type'] . ' ' . ( '' !== $f['name'] ? $f['name'] : $f['id'] ) ) . ': ' . $f['error'];
+		}
+		return $text;
+	}
+
+	/** Warn in the dashboard and the plugin pages while Cloudflare does not confirm the requested state. */
+	public function proxy_failure_notice() {
+		$screen = get_current_screen();
+		if ( ! current_user_can( 'manage_options' ) || ! $screen || ( 'dashboard' !== $screen->id && false === strpos( $screen->id, 'cfbcolorvivo-' ) ) ) {
+			return;
+		}
+		$p = $this->get_settings()['proxy_status'];
+		if ( ! $p['alert'] ) {
+			return;
+		}
+		echo '<div class="notice notice-error"><p><strong>ES Football Bypass:</strong> ';
+		/* translators: %s is the requested proxy state, ON or OFF. */
+		echo esc_html( sprintf( __( 'Cloudflare has not confirmed the requested proxy state (%s) on these DNS records:', 'es-football-bypass-for-cloudflare' ), $p['requested'] ) ) . '</p><ul style="list-style:disc;padding-left:20px;">';
+		foreach ( $p['failed'] as $f ) {
+			echo '<li>' . esc_html( trim( $f['type'] . ' ' . ( '' !== $f['name'] ? $f['name'] : $f['id'] ) ) . ' — ' . $f['error'] ) . '</li>';
+		}
+		echo '</ul><p>' . esc_html__( 'The plugin tries again on every check. If a record was deleted or created again in Cloudflare, reload the records on the Operation page, select it and save the selection.', 'es-football-bypass-for-cloudflare' );
+		echo ' <a href="' . esc_url( admin_url( 'admin.php?page=cfbcolorvivo-main' ) ) . '">' . esc_html__( 'Go to Operation', 'es-football-bypass-for-cloudflare' ) . '</a></p></div>';
 	}
 
 	/* ================== JSON bloqueos ================== */
@@ -3017,6 +3499,21 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		return ( is_array( $json ) && ! empty( $json['lastUpdate'] ) && is_string( $json['lastUpdate'] ) ) ? $json['lastUpdate'] : null;
 	}
 
+	/**
+	 * Format the feed date, published in UTC, in the site time zone.
+	 *
+	 * @param mixed $value Raw lastUpdate value.
+	 * @return string Local date with its time zone, the raw value if it is not a date, or a dash.
+	 */
+	private function format_feed_time( $value ) {
+		$value = (string) $value;
+		$ts    = '' !== $value ? strtotime( $value ) : false;
+		if ( $ts ) {
+			return (string) wp_date( 'Y-m-d H:i:s T', $ts );
+		}
+		return '' !== $value ? $value : '—';
+	}
+
 	/** Fetch and cache the football block status JSON from remote or local. */
 	private function fetch_status_json() {
 		$uploads_dir = $this->plugin_upload_dir;
@@ -3065,7 +3562,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				array(
 					'timeout'             => 25,
 					'redirection'         => 5,
-					'user-agent'          => 'ESFB/2.0.3; ' . home_url( '/' ),
+					'user-agent'          => 'ESFB/2.1.0; ' . home_url( '/' ),
 					'limit_response_size' => $max_bytes,
 				)
 			);
@@ -3512,7 +4009,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		if ( ! empty( $diag['local_exists'] ) ) {
 			$age       = max( 0, $now - (int) $diag['local_mtime'] );
 			$age_human = human_time_diff( (int) $diag['local_mtime'], $now );
-			$lu        = ! empty( $diag['local_last_update'] ) ? $diag['local_last_update'] : '—';
+			$lu        = $this->format_feed_time( $diag['local_last_update'] );
 			echo '<p><strong>data.json local:</strong> ' . esc_html( $this->format_size( (int) $diag['local_size'] ) )
 				. ' · modificado hace ' . esc_html( $age_human )
 				. ( $age > 2 * HOUR_IN_SECONDS ? ' <span style="color:#b32d2e">(posible cache obsoleta)</span>' : '' )
@@ -3604,7 +4101,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$site    = get_bloginfo( 'name' );
 		$home    = home_url( '/' );
 		$mgr_url = admin_url( 'admin.php?page=cfbcolorvivo-main' );
-		$version = '2.0.3';
+		$version = '2.1.0';
 
 		if ( $now_active ) {
 			/* translators: %s is the site name. */
@@ -3637,6 +4134,54 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			set_transient( 'cfbcolorvivo_last_email_sent', time(), $throttle_seconds );
 		}
 		$this->log( '[CFB] Email notificación ' . ( $sent ? 'enviada' : 'FALLÓ' ) . ' a ' . $to . ' (estado=' . ( $now_active ? 'bypass activo' : 'bypass inactivo' ) . ')' );
+	}
+
+	/**
+	 * Email an alert when Cloudflare does not confirm the requested state after the retry.
+	 *
+	 * No-op unless 'email_notifications' is enabled.
+	 *
+	 * @param array $result  Result from apply_proxy_state().
+	 * @param bool  $proxied Requested state.
+	 * @return bool True if the email was sent.
+	 */
+	private function maybe_send_failure_email( array $result, $proxied ) {
+		$s = $this->get_settings();
+		if ( empty( $s['email_notifications'] ) ) {
+			return false;
+		}
+		$to = is_email( $s['notification_email'] ) ? $s['notification_email'] : get_option( 'admin_email' );
+		if ( ! is_email( $to ) ) {
+			return false;
+		}
+		$failed    = array();
+		$confirmed = array();
+		foreach ( $result['rows'] as $row ) {
+			$label = '- ' . trim( $row['type'] . ' ' . ( '' !== $row['name'] ? $row['name'] : $row['id'] ) );
+			if ( '' !== $row['error'] ) {
+				$failed[] = $label . ': ' . $row['error'];
+			} elseif ( 'not_proxiable' !== $row['status'] ) {
+				$confirmed[] = $label;
+			}
+		}
+
+		/* translators: %s is the site name. */
+		$subject = sprintf( __( '[%s] Cloudflare proxy change NOT confirmed', 'es-football-bypass-for-cloudflare' ), get_bloginfo( 'name' ) );
+		/* translators: %s is the requested proxy state, ON or OFF. */
+		$body  = sprintf( __( 'Cloudflare has not confirmed the requested proxy state (%s) on these DNS records:', 'es-football-bypass-for-cloudflare' ), $this->proxy_label( (bool) $proxied ) ) . "\n";
+		$body .= implode( "\n", $failed ) . "\n\n";
+		if ( $confirmed ) {
+			$body .= __( 'Confirmed records:', 'es-football-bypass-for-cloudflare' ) . "\n" . implode( "\n", $confirmed ) . "\n\n";
+		}
+		$body .= __( 'The plugin tries again on every check. If a record was deleted or created again in Cloudflare, reload the records on the Operation page, select it and save the selection.', 'es-football-bypass-for-cloudflare' ) . "\n\n";
+		/* translators: %s is the site URL. */
+		$body .= sprintf( __( 'URL: %s', 'es-football-bypass-for-cloudflare' ), home_url( '/' ) ) . "\n";
+		/* translators: %s is the plugin Operation page URL. */
+		$body .= sprintf( __( 'Current status: %s', 'es-football-bypass-for-cloudflare' ), admin_url( 'admin.php?page=cfbcolorvivo-main' ) ) . "\n";
+
+		$sent = (bool) wp_mail( $to, $subject, $body );
+		$this->log( '[CFB] Email de incidencia ' . ( $sent ? 'enviado' : 'FALLÓ' ) );
+		return $sent;
 	}
 
 	/* ================== Abilities API (WordPress 6.9+) ================== */
@@ -3724,6 +4269,10 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 							'items' => array( 'type' => 'string' ),
 						),
 						'managed_records'    => array( 'type' => 'integer' ),
+						'proxy_confirmed'    => array(
+							'type'        => 'boolean',
+							'description' => __( 'Cloudflare confirmed the state requested by the last automatic check on every managed record.', 'es-football-bypass-for-cloudflare' ),
+						),
 						'last_check'         => array( 'type' => 'string' ),
 						'feed_last_update'   => array( 'type' => 'string' ),
 					),
@@ -3840,6 +4389,10 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 						'blocks_active'  => array( 'type' => 'boolean' ),
 						'domain_blocked' => array( 'type' => 'boolean' ),
 						'bypass_active'  => array( 'type' => 'boolean' ),
+						'proxy_confirmed' => array(
+							'type'        => 'boolean',
+							'description' => __( 'Cloudflare confirmed the state requested by the last automatic check on every managed record.', 'es-football-bypass-for-cloudflare' ),
+						),
 						'last_check'     => array( 'type' => 'string' ),
 					),
 				),
@@ -3919,9 +4472,16 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			'domain_ips'         => array_values( (array) $calc['domain_ips'] ),
 			'blocked_domain_ips' => array_values( (array) $calc['blocked_domain_ips'] ),
 			'managed_records'    => count( (array) ( $s['selected_records'] ?? array() ) ),
+			'proxy_confirmed'    => $this->is_proxy_confirmed(),
 			'last_check'         => (string) ( $s['last_check'] ?? '' ),
 			'feed_last_update'   => (string) ( $calc['last_update'] ?? '' ),
 		);
+	}
+
+	/** Whether the last automatic check requested a state and Cloudflare confirmed it on every record. */
+	private function is_proxy_confirmed() {
+		$p = $this->get_settings()['proxy_status'];
+		return '' !== $p['requested'] && empty( $p['failed'] );
 	}
 
 	/**
@@ -3971,16 +4531,11 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	public function ability_set_managed_records( $input = array() ) {
 		$s      = $this->get_settings();
 		$wanted = array_values( array_unique( array_filter( array_map( 'sanitize_text_field', (array) ( $input['record_ids'] ?? array() ) ) ) ) );
-		$known  = array();
-		foreach ( (array) ( $s['dns_records_cache'] ?? array() ) as $r ) {
-			if ( ! empty( $r['id'] ) ) {
-				$known[] = $r['id'];
-			}
-		}
-		$valid   = empty( $known ) ? $wanted : array_values( array_intersect( $wanted, $known ) );
+		$valid   = $this->filter_selection( $wanted, $s );
 		$ignored = array_values( array_diff( $wanted, $valid ) );
 
 		$s['selected_records'] = $valid;
+		$s                     = $this->sync_selected_records( $s, $s['dns_records_cache'] );
 		$this->save_settings( $s );
 		$this->log_event(
 			'manual',
@@ -4020,6 +4575,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			'blocks_active'  => ( 'SI' === ( $s['last_status_general'] ?? 'NO' ) ),
 			'domain_blocked' => ( 'SI' === ( $s['last_status_domain'] ?? 'NO' ) ),
 			'bypass_active'  => ! empty( $s['bypass_active'] ),
+			'proxy_confirmed' => $this->is_proxy_confirmed(),
 			'last_check'     => (string) ( $s['last_check'] ?? '' ),
 		);
 	}
@@ -4050,7 +4606,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 
 		$log    = array();
-		$report = $this->apply_proxy_to_records( $sel, $proxied, $log );
+		$report = $this->apply_proxy_to_records( $proxied, $log );
 
 		$this->log_event(
 			'manual',
@@ -4060,6 +4616,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				'procesados' => count( $sel ),
 				'ok'         => $report['ok'],
 				'errores'    => $report['failed'],
+				'detalle'    => $report['detail'],
 			)
 		);
 
@@ -4081,21 +4638,10 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$sel = isset( $_POST['selected'] ) ? array_map( 'sanitize_text_field', wp_unslash( (array) $_POST['selected'] ) ) : array();
 		$sel = array_values( array_unique( array_filter( $sel ) ) );
 
-		// Descartar ids que ya no existan en la zona (registros borrados en Cloudflare).
-		$cache = isset( $s['dns_records_cache'] ) ? (array) $s['dns_records_cache'] : array();
-		if ( ! empty( $cache ) ) {
-			$known = array();
-			foreach ( $cache as $rec ) {
-				if ( ! empty( $rec['id'] ) ) {
-					$known[] = $rec['id'];
-				}
-			}
-			$sel = array_values( array_intersect( $sel, $known ) );
-		}
-
-		$current_records = isset( $s['selected_records'] ) ? $s['selected_records'] : array();
-		if ( $sel !== $current_records ) {
+		$sel = $this->filter_selection( $sel, $s );
+		if ( $sel !== $s['selected_records'] ) {
 			$s['selected_records'] = $sel;
+			$s                     = $this->sync_selected_records( $s, $s['dns_records_cache'] );
 			$this->save_settings( $s );
 			$this->log( 'Seleccion de registros persistida: ' . count( $sel ) . ' ids.' );
 		}
@@ -4332,7 +4878,8 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		}
 
 		$this->trace( $log, 'Obteniendo registros DNS (A, AAAA, CNAME)…' );
-		$records = $this->fetch_dns_records( array( 'A', 'AAAA', 'CNAME' ), $log );
+		$complete = false;
+		$records  = $this->fetch_dns_records( array( 'A', 'AAAA', 'CNAME' ), $log, $complete );
 		$count   = count( $records );
 		$this->trace( $log, 'Total registros validos: ' . $count );
 
@@ -4364,6 +4911,15 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			);
 		}
 
+		if ( ! $complete ) {
+			wp_send_json_error(
+				array(
+					'message' => 'Cloudflare no devolvió la lista completa de registros; se conserva la anterior. Inténtalo de nuevo.',
+					'log'     => $log,
+				)
+			);
+		}
+
 		$this->persist_dns_cache( $records );
 		$this->trace( $log, 'Cache actualizado y guardado.' );
 
@@ -4371,7 +4927,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 
 		$s2 = $this->get_settings();
 		ob_start();
-		$this->echo_dns_table( $s2['dns_records_cache'], $sel ? $sel : ( $s2['selected_records'] ?? array() ) );
+		$this->echo_dns_table( $s2['dns_records_cache'], $s2['selected_records'] );
 		$html = ob_get_clean();
 
 		$this->log_event(
@@ -4410,7 +4966,8 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				'general'     => $calc['general'],
 				'domain'      => $calc['domain'],
 				'ips'         => $calc['domain_ips'],
-				'last_update' => $calc['last_update'],
+				'last_update' => $this->format_feed_time( $calc['last_update'] ),
+				'proxy'       => $this->proxy_status_text(),
 			)
 		);
 	}
@@ -4440,24 +4997,29 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				'dominio' => $s['last_status_domain'] ?? 'NO',
 			)
 		);
+		// La comprobación puede haber cambiado estados e ids: se devuelve la tabla actual.
+		ob_start();
+		$this->echo_dns_table( $s['dns_records_cache'], $s['selected_records'] );
+		$html = ob_get_clean();
 		wp_send_json_success(
 			array(
 				'last'        => $s['last_check'],
 				'general'     => $s['last_status_general'],
 				'domain'      => $s['last_status_domain'],
-				'last_update' => $s['last_update'] ?? '',
+				'last_update' => $this->format_feed_time( $s['last_update'] ?? '' ),
+				'proxy'       => $this->proxy_status_text(),
+				'html'        => $html,
 				'log'         => $log,
 			)
 		);
 	}
 
 	/**
-	 * Apply a proxy state to a set of DNS records, refreshing the cache before and after.
+	 * Apply a proxy state to the managed DNS records and report it line by line.
 	 *
 	 * Shared by the "Force Proxy ON/OFF" AJAX actions and the Abilities API, so both
 	 * follow exactly the same path against Cloudflare.
 	 *
-	 * @param array $ids     Cloudflare DNS record IDs to update.
 	 * @param bool  $proxied True for Proxied (CDN), false for DNS Only.
 	 * @param array $log     Trace log, appended by reference.
 	 * @return array {
@@ -4465,46 +5027,37 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 	 *     @type int   $skipped Records already in the requested state.
 	 *     @type int   $failed  Records that could not be updated.
 	 *     @type array $lines   Human-readable report, one line per record.
+	 *     @type array $detail  Same information, structured for the log.
 	 * }
 	 */
-	private function apply_proxy_to_records( array $ids, $proxied, array &$log ) {
-		$state = $proxied ? 'ON' : 'OFF';
-
-		$before = $this->fetch_dns_records( array( 'A', 'AAAA', 'CNAME' ), $log );
-		if ( ! empty( $before ) ) {
-			$this->persist_dns_cache( $before );
-		}
-
-		$ok      = 0;
-		$failed  = 0;
-		$skipped = 0;
-		$lines   = array();
-		foreach ( $ids as $rid ) {
-			$res = $this->update_record_proxy_status( $rid, $proxied, true );
-			if ( is_array( $res ) && ! empty( $res['success'] ) ) {
-				if ( ! empty( $res['skipped'] ) ) {
-					++$skipped;
-					$lines[] = 'SKIP: ' . ( $res['record']['name'] ?? $rid ) . ' (ya ' . $state . ')';
-				} else {
-					++$ok;
-					$lines[] = 'OK: ' . ( $res['record']['name'] ?? $rid ) . ' -> ' . $state;
-				}
+	private function apply_proxy_to_records( $proxied, array &$log ) {
+		$state  = $proxied ? 'ON' : 'OFF';
+		$result = $this->apply_proxy_state( $proxied, $log );
+		$lines  = array();
+		foreach ( $result['rows'] as $row ) {
+			$label = trim( $row['type'] . ' ' . ( '' !== $row['name'] ? $row['name'] : $row['id'] ) );
+			if ( '' !== $row['error'] ) {
+				$lines[] = 'ERR: ' . $label . ' ' . $row['error'];
+			} elseif ( 'updated' === $row['status'] ) {
+				$lines[] = 'OK: ' . $label . ' -> ' . $state . ' (confirmado por Cloudflare)';
 			} else {
-				++$failed;
-				$lines[] = 'ERR: ' . ( $res['record']['name'] ?? $rid ) . ' ' . ( is_array( $res ) && ! empty( $res['error'] ) ? $res['error'] : '' );
+				$lines[] = 'SKIP: ' . $label . ( 'not_proxiable' === $row['status'] ? ' (no admite proxy)' : ' (ya ' . $state . ')' );
 			}
 		}
 
-		$after = $this->fetch_dns_records( array( 'A', 'AAAA', 'CNAME' ), $log );
-		if ( ! empty( $after ) ) {
-			$this->persist_dns_cache( $after );
+		// Con el estado que pedía el plugin ya confirmado a mano, el aviso de fallo deja de tener sentido.
+		$s = $this->get_settings();
+		if ( 0 === $result['failed'] && $s['proxy_status']['alert'] && $s['proxy_status']['requested'] === $state ) {
+			$s['proxy_status'] = $this->build_proxy_status( $result, $proxied, $s['proxy_status'] );
+			$this->save_settings( $s );
 		}
 
 		return array(
-			'ok'      => $ok,
-			'skipped' => $skipped,
-			'failed'  => $failed,
+			'ok'      => $result['updated'],
+			'skipped' => $result['skipped'],
+			'failed'  => $result['failed'],
 			'lines'   => $lines,
+			'detail'  => $this->describe_proxy_rows( $result['rows'] ),
 		);
 	}
 
@@ -4532,14 +5085,14 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			);
 		}
 
-		$report = $this->apply_proxy_to_records( $sel, false, $log );
+		$report = $this->apply_proxy_to_records( false, $log );
 		$ok     = $report['ok'];
 		$fail   = $report['failed'];
 		$lines  = $report['lines'];
 
 		$s2 = $this->get_settings();
 		ob_start();
-		$this->echo_dns_table( $s2['dns_records_cache'], $sel );
+		$this->echo_dns_table( $s2['dns_records_cache'], $s2['selected_records'] );
 		$html = ob_get_clean();
 		$msg  = "Proxy OFF en $ok registros" . ( $fail ? "; fallidos: $fail" : '' ) . '.';
 		$this->log_event(
@@ -4550,6 +5103,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				'procesados' => count( $sel ),
 				'ok'         => $ok,
 				'errores'    => $fail,
+				'detalle'    => $report['detail'],
 			)
 		);
 		wp_send_json_success(
@@ -4586,14 +5140,14 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 			);
 		}
 
-		$report = $this->apply_proxy_to_records( $sel, true, $log );
+		$report = $this->apply_proxy_to_records( true, $log );
 		$ok     = $report['ok'];
 		$fail   = $report['failed'];
 		$lines  = $report['lines'];
 
 		$s2 = $this->get_settings();
 		ob_start();
-		$this->echo_dns_table( $s2['dns_records_cache'], $sel );
+		$this->echo_dns_table( $s2['dns_records_cache'], $s2['selected_records'] );
 		$html = ob_get_clean();
 		$msg  = "Proxy ON en $ok registros" . ( $fail ? "; fallidos: $fail" : '' ) . '.';
 		$this->log_event(
@@ -4604,6 +5158,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 				'procesados' => count( $sel ),
 				'ok'         => $ok,
 				'errores'    => $fail,
+				'detalle'    => $report['detail'],
 			)
 		);
 		wp_send_json_success(
@@ -4630,7 +5185,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$s         = $this->get_settings();
 		$mins      = max( 5, min( 60, intval( $s['check_interval'] ) ) );
 		$next_ts    = wp_next_scheduled( $this->cron_hook );
-		$next      = $next_ts ? date_i18n( 'Y-m-d H:i:s', $next_ts ) : '—';
+		$next      = $next_ts ? wp_date( 'Y-m-d H:i:s', $next_ts ) : '—';
 		$now_ts     = time();
 		$cron_state = 'OK';
 		if ( $next_ts && $next_ts <= $now_ts - MINUTE_IN_SECONDS ) {
@@ -4640,7 +5195,7 @@ final class Cfbcolorvivo_Cloudflare_Football_Bypass {
 		$general_val       = $s['last_status_general'] ? $s['last_status_general'] : '—';
 		$domain_val        = $s['last_status_domain'] ? $s['last_status_domain'] : '—';
 		$override_val      = ! empty( $s['force_proxy_off_override'] ) ? 'SI' : 'NO';
-		$last_update_val   = ! empty( $s['last_update'] ) ? $s['last_update'] : '—';
+		$last_update_val   = $this->format_feed_time( $s['last_update'] );
 		$last_sync_val     = ! empty( $s['dns_cache_last_sync'] ) ? $s['dns_cache_last_sync'] : '—';
 		$msg = "Cron hook: {$this->cron_hook}\nIntervalo: {$mins} min\nSiguiente ejecucion: {$next}\nEstado cron: {$cron_state}\nUltima comprobacion: " . $last_check_val . "\nGeneral (bloqueos IPs): " . $general_val . "\nDominio bloqueado: " . $domain_val . "\nOverride activo: " . $override_val . "\nUltima actualizacion (JSON de IPs): " . $last_update_val . "\nRegistros sincronizados: " . $last_sync_val;
 		wp_send_json_success( array( 'msg' => $msg ) );
